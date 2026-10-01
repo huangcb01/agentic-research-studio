@@ -1,0 +1,66 @@
+"""通用 agent 运行器：OpenAI 风格工具调用循环 + 预算 + 事件流 + 审计。
+
+execute(name, args, ctx) -> (tool_result_str, final_result_or_None)
+当 execute 返回非 None 的 final_result 时，循环立即结束并返回它。
+"""
+
+from __future__ import annotations
+
+import json
+
+from app.core import llm
+
+
+def run(
+    system: str,
+    user: str,
+    tools: list[dict],
+    execute,
+    max_turns: int = 12,
+    on_event=None,
+    ctx: dict | None = None,
+    temperature: float = 0.2,
+) -> dict:
+    ctx = ctx or {}
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    tool_log: list[dict] = []
+
+    def emit(ev: dict) -> None:
+        if on_event:
+            on_event(ev)
+
+    for turn in range(max_turns):
+        res = llm.get_strong().chat(messages, tools=tools, temperature=temperature)
+        if not res.tool_calls:
+            final = {"answer": (res.content or "").strip(), "steps": tool_log, "truncated": False}
+            emit({"type": "answer", "content": final["answer"]})
+            return final
+
+        messages.append({
+            "role": "assistant",
+            "content": res.content,
+            "tool_calls": [
+                {"id": f"call_{turn}_{i}", "type": "function",
+                 "function": {"name": tc.name, "arguments": json.dumps(tc.args, ensure_ascii=False)}}
+                for i, tc in enumerate(res.tool_calls)
+            ],
+        })
+        final_result = None
+        for i, tc in enumerate(res.tool_calls):
+            emit({"type": "tool_call", "turn": turn, "name": tc.name, "args": tc.args})
+            result_str, final_result = execute(tc.name, tc.args, ctx)
+            tool_log.append({"name": tc.name, "args": tc.args})
+            emit({"type": "tool_result", "name": tc.name})
+            messages.append({
+                "role": "tool",
+                "tool_call_id": f"call_{turn}_{i}",
+                "name": tc.name,
+                "content": result_str if isinstance(result_str, str) else json.dumps(result_str, ensure_ascii=False),
+            })
+            if final_result is not None:
+                final_result["steps"] = tool_log
+                final_result.setdefault("truncated", False)
+                emit({"type": "final", "content": json.dumps(final_result, ensure_ascii=False)})
+                return final_result
+    # 预算用尽
+    return {"answer": "（已达最大推理轮数，未得出最终结论）", "steps": tool_log, "truncated": True}

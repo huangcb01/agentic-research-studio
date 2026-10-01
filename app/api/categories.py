@@ -1,0 +1,95 @@
+"""分类树 API：树查询、增删改、移动/重命名/合并/锁定、反馈记录、重聚类。"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException
+
+from app.classify import tree as classify
+from app.core import db
+
+router = APIRouter()
+
+
+@router.get("/tree")
+def get_tree():
+    cats = db.q("SELECT * FROM categories ORDER BY name")
+    by_id = {c["id"]: {**c, "children": [], "items": []} for c in cats}
+    roots = []
+    for c in cats:
+        node = by_id[c["id"]]
+        (by_id[c["parent_id"]]["children"] if c["parent_id"] in by_id else roots).append(node)
+    for c in cats:
+        for it in db.q("SELECT item_kind, item_id FROM category_items WHERE category_id=?", (c["id"],)):
+            by_id[c["id"]]["items"].append(it)
+    return {"tree": roots, "count": len(cats)}
+
+
+@router.post("")
+def create(body: dict):
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "name required")
+    cid = classify.create_category(name, body.get("parent_id", ""), body.get("description", ""))
+    db.record_event("user", "cat-created", cid, {"name": name})
+    return {"id": cid}
+
+
+@router.post("/{cid}/rename")
+def rename(cid: str, body: dict):
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "name required")
+    db.x("UPDATE categories SET name=?, slug=? WHERE id=?", (name, classify._slug(name), cid))
+    db.record_event("user", "cat-renamed", cid, {"name": name})
+    return {"ok": True}
+
+
+@router.post("/{cid}/move")
+def move(cid: str, body: dict):
+    db.x("UPDATE categories SET parent_id=? WHERE id=?", (body.get("parent_id", ""), cid))
+    return {"ok": True}
+
+
+@router.post("/{cid}/merge")
+def merge(cid: str, body: dict):
+    into = body.get("into")
+    if not into or into == cid:
+        raise HTTPException(400, "invalid into")
+    db.x("UPDATE categories SET parent_id=? WHERE parent_id=?", (into, cid))
+    db.x("UPDATE category_items SET category_id=? WHERE category_id=?", (into, cid))
+    db.x("UPDATE notes SET category_id=? WHERE category_id=?", (into, cid))
+    db.x("DELETE FROM categories WHERE id=?", (cid,))
+    db.record_event("user", "cat-merged", into, {"from": cid})
+    return {"ok": True, "into": into}
+
+
+@router.post("/{cid}/lock")
+def lock(cid: str, body: dict):
+    db.x("UPDATE categories SET user_locked=? WHERE id=?", (1 if body.get("locked") else 0, cid))
+    return {"ok": True}
+
+
+@router.get("/{cid}/items")
+def items(cid: str):
+    rows = db.q(
+        "SELECT ci.item_kind, ci.item_id, ci.origin, s.title AS source_title, n.title AS note_title "
+        "FROM category_items ci LEFT JOIN sources s ON ci.item_kind='source' AND s.id=ci.item_id "
+        "LEFT JOIN notes n ON ci.item_kind='note' AND n.id=ci.item_id WHERE ci.category_id=?",
+        (cid,),
+    )
+    return {"items": rows}
+
+
+@router.post("/items/move")
+def move_item(body: dict):
+    kind, iid = body.get("item_kind"), body.get("item_id")
+    if not kind or not iid or body.get("to_cat") in (None, ""):
+        raise HTTPException(400, "item_kind/item_id/to_cat required")
+    classify.move_item(kind, iid, body.get("from_cat", ""), body["to_cat"])
+    db.record_event("user", "item-moved", iid, {"kind": kind, "to": body["to_cat"]})
+    return {"ok": True}
+
+
+@router.post("/recluster")
+def recluster():
+    return classify.recluster()

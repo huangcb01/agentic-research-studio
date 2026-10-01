@@ -100,10 +100,14 @@ class MockLLM:
     def run(messages: list[dict], tools: list[dict] | None) -> LLMResult:
         agent = _agent_name(messages)
         user = _last_user(messages)
-        has_tool = lambda name: bool(tools) and any(t.get("function", {}).get("name") == name for t in tools)
+
+        def has_tool(name: str) -> bool:
+            return bool(tools) and any(t.get("function", {}).get("name") == name for t in tools)
 
         if agent == "NOTE_WRITER":
             return LLMResult(content=_mock_note(user))
+        if agent == "SECTION_WRITER":
+            return LLMResult(content=_mock_section(user))
         if agent == "QA_AGENT" and has_tool("search"):
             n_assistant = sum(1 for m in messages if m.get("role") == "assistant")
             if n_assistant == 0:
@@ -158,42 +162,56 @@ def _mock_note(user: str) -> str:
     ) or "- （mock）未提供源片段"
     title = re.search(r"TITLE:\s*(.+)", user)
     title = title.group(1).strip() if title else "笔记（mock）"
-    return f"""<!-- auto:begin:概述 -->
+    terms = (
+        "| 术语 | 说明 |\n|---|---|\n"
+        + "\n".join(f"| {t.strip()[:40]} | （mock 释义） |" for _, _, t in segs[:3])
+        or "| （mock） | （mock） |"
+    )
+    return f"""<!-- auto:begin:overview -->
 {title}：（mock 生成的概括）本文/本材料围绕该主题展开，核心内容见下方要点。
-<!-- auto:end -->
+<!-- auto:end:overview -->
 
-## 核心要点
-<!-- auto:begin:要点 -->
+<!-- auto:begin:points -->
 {bullets}
-<!-- auto:end -->
+<!-- auto:end:points -->
 
-## 方法与结构
-<!-- auto:begin:方法 -->
+<!-- auto:begin:method -->
 （mock）按原文结构组织：引言 → 主体 → 结论。
-<!-- auto:end -->
+<!-- auto:end:method -->
 
-## 关键数据与结论
-<!-- auto:begin:结论 -->
+<!-- auto:begin:results -->
 （mock）结论以原文为准，见锚点引用。
-<!-- auto:end -->
+<!-- auto:end:results -->
 
-## 术语
-<!-- auto:begin:术语 -->
-| 术语 | 说明 |
-|---|---|
-| (mock) | (mock) |
-<!-- auto:end -->
+<!-- auto:begin:terms -->
+{terms}
+<!-- auto:end:terms -->
 
-## 与已有知识的联系
-<!-- auto:begin:联系 -->
+<!-- auto:begin:connections -->
 （mock）无。
-<!-- auto:end -->
+<!-- auto:end:connections -->
 
-## 遗留问题
-<!-- auto:begin:问题 -->
+<!-- auto:begin:open_questions -->
 1. （mock）待补充。
-<!-- auto:end -->
+<!-- auto:end:open_questions -->
 """
+
+
+def _mock_section(user: str) -> str:
+    m = re.search(r"KEY:\s*(\w+)", user)
+    key = m.group(1) if m else "overview"
+    segs = re.findall(r"SEQ=(\S+?)\|SID=(\S+?)\|T=(.+?)(?:\n|$)", user)
+    cite = f"`[[@src:{segs[0][1]}#{segs[0][0]}]]`" if segs else ""
+    label = {
+        "overview": "（mock 概述）",
+        "points": "\n".join(f"- 要点 {i+1}：{t.strip()[:80]} `[[@src:{sid}#{seq}]]`" for i, (seq, sid, t) in enumerate(segs[:5])) or "- （mock）",
+        "method": "（mock 方法）",
+        "results": f"（mock 结论）{cite}",
+        "terms": "| 术语 | 说明 |\n|---|---|\n| （mock） | （mock） |",
+        "connections": "（mock 联系）",
+        "open_questions": "1. （mock 待补充）",
+    }.get(key, "（mock）")
+    return label
 
 
 def _mock_citations(messages: list[dict]) -> list[dict]:

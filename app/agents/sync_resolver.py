@@ -1,0 +1,97 @@
+"""冲突语义合并：user 区以本地(ours)为准，auto 区三方语义合并（LLM MERGE，离线则取并集）。
+
+触发：Syncthing 在某一端产生 `X.md.conflict-<ts>` 文件时，由 sync/resolve 调用。
+"""
+
+from __future__ import annotations
+
+from app.agents.prompts import MERGE_SYS
+from app.core import db, llm
+from app.notes import sections
+from app.sync import gitnotes
+
+RESOLVING_LOCK = "resolving.lock"
+
+
+def _llm_merge(ours: str, theirs: str) -> str:
+    user = f"OURS:\n{ours}\nTHEIRS:\n{theirs}\nEND"
+    try:
+        res = llm.get_cheap().chat(
+            [{"role": "system", "content": MERGE_SYS}, {"role": "user", "content": user}], temperature=0.2
+        )
+        if res.content and res.content.strip():
+            return res.content.strip()
+    except Exception:
+        pass
+    # 兜底：本地优先，追加远端新增（去重行）
+    if ours.strip() == theirs.strip():
+        return ours
+    return _union(ours, theirs)
+
+
+def _union(a: str, b: str) -> str:
+    lines = a.splitlines()
+    for ln in b.splitlines():
+        if ln.strip() and ln not in lines:
+            lines.append(ln)
+    return "\n".join(lines)
+
+
+def merge_docs(base_md: str, ours_md: str, theirs_md: str) -> str:
+    """以 ours 为底稿做外科式合并：user 区本地优先（字节不动），auto 区三方合并。"""
+    o_auto = {k: v.strip() for k, v in sections.auto_bodies(ours_md).items()}
+    t_auto = {k: v.strip() for k, v in sections.auto_bodies(theirs_md).items()}
+    b_auto = {k: v.strip() for k, v in sections.auto_bodies(base_md).items()} if base_md else {}
+
+    out = ours_md
+    for k in list(dict.fromkeys(list(o_auto) + list(t_auto))):
+        ob, tb, bb = o_auto.get(k, ""), t_auto.get(k, ""), b_auto.get(k, "")
+        if k in o_auto and ob == tb:
+            continue  # 两边一致，不动
+        if tb == bb:
+            body = ob  # 仅本地改动
+        elif ob == bb:
+            body = tb  # 仅远端改动
+        elif not ob:
+            body = tb  # 本地没有该块
+        else:
+            body = _llm_merge(ob, tb)
+        out = sections.replace_auto(out, k, body)
+    return out
+
+
+def _acquire_lock() -> bool:
+    lock = gitnotes.repo_dir() / RESOLVING_LOCK
+    if lock.exists():
+        return False
+    lock.write_text("1")
+    return True
+
+
+def _release_lock() -> None:
+    lock = gitnotes.repo_dir() / RESOLVING_LOCK
+    if lock.exists():
+        lock.unlink()
+
+
+def resolve_all() -> list[dict]:
+    resolved = []
+    for conflict in gitnotes.detect_conflicts():
+        main = gitnotes.main_path_of(conflict)
+        if not _acquire_lock():
+            break  # 另一端正在处理，避免重复消解
+        try:
+            ours = main.read_text(encoding="utf-8") if main.exists() else ""
+            theirs = conflict.read_text(encoding="utf-8")
+            rel = main.name
+            base = gitnotes.base_content(rel)
+            merged = merge_docs(base, ours, theirs)
+            main.write_text(merged, encoding="utf-8")
+            conflict.unlink()
+            gitnotes.commit(f"sync: resolve conflict {rel}")
+            db.record_event("agent:sync-resolver", "conflict-resolved", rel,
+                            {"ours": len(ours), "theirs": len(theirs), "merged": len(merged)})
+            resolved.append({"file": rel, "merged": len(merged)})
+        finally:
+            _release_lock()
+    return resolved

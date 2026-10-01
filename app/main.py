@@ -1,27 +1,66 @@
-"""FastAPI application entry point."""
+"""FastAPI 应用入口。"""
 
+from __future__ import annotations
+
+import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from app import __version__
-from app.core import db
+from app.config import settings
+from app.core import auth, db
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 启动护栏：非环回绑定必须启用认证
+    if settings.bind_host not in {"127.0.0.1", "::1", "localhost"} and not settings.auth_enabled:
+        raise RuntimeError("绑定非环回地址必须启用认证：设置 KB_AUTH_ENABLED=true 与 KB_AUTH_PASSWORD")
+    from app.api import admin
+
+    admin.load_overrides()
     db.init_db()
-    # M4+: scheduler 启动（仅主节点）
+    # 同步启动：初始化 notes 仓库 + 吸收对端变更 + 消解冲突
+    try:
+        from app.sync import rebuild as sync_rebuild
+
+        sync_rebuild.startup_sync()
+    except Exception:
+        logging.getLogger("kb").exception("startup_sync failed")
+    from app.scheduler import jobs as sched
+
+    sched.start()
     yield
+    sched.shutdown()
     db.close_conn()
+
+
+class AuthMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        if (
+            settings.auth_enabled
+            and request.url.path.startswith("/api")
+            and request.url.path != "/api/admin/login"
+        ):
+            token = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
+            if not auth.is_valid_token(token):
+                return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        return await call_next(request)
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Agentic Knowledge Base", version=__version__, lifespan=lifespan)
+    app.add_middleware(AuthMiddleware)
 
     @app.get("/healthz")
-    async def healthz() -> dict[str, str]:
+    async def healthz() -> dict:
         from app.core import llm
 
         return {
@@ -29,6 +68,8 @@ def create_app() -> FastAPI:
             "version": __version__,
             "llm_mode": "mock" if llm.is_mock_mode() else "api",
             "fts5": db.FTS_AVAILABLE,
+            "embed_mode": settings.embed_mode,
+            "is_primary": settings.is_primary,
         }
 
     from app.api import admin, categories, digest, export, jobs, notes, qa, sources
@@ -42,15 +83,9 @@ def create_app() -> FastAPI:
     app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])
     app.include_router(admin.router, prefix="/api/admin", tags=["admin"])
 
-    # 静态前端（零构建 SPA）
-    web = app.root_path  # placeholder no-op to keep flake happy
-    _ = web
-    from pathlib import Path
-
     web_dir = Path(__file__).resolve().parent.parent / "web"
     if web_dir.exists():
         app.mount("/", StaticFiles(directory=str(web_dir), html=True), name="web")
-
     return app
 
 

@@ -7,15 +7,6 @@ from app.core.llm import LLM
 from app.core.vectors import HashEmbedder, LexicalReranker, VectorStore
 
 
-@pytest.fixture(autouse=True)
-def fresh_db(tmp_path, monkeypatch):
-    monkeypatch.setattr("app.config.settings.data_dir", str(tmp_path / "data"))
-    # 重置 db 线程连接
-    db._local = type(db._local)()
-    db.init_db()
-    yield
-
-
 def test_schema_tables():
     tables = {r["name"] for r in db.q("SELECT name FROM sqlite_master WHERE type='table'")}
     for t in [

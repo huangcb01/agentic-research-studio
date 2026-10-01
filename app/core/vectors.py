@@ -64,6 +64,12 @@ class OllamaEmbedder(Embedder):
         r.raise_for_status()
         return [list(map(float, e)) for e in r.json()["embeddings"]]
 
+    @property
+    def dim(self) -> int:
+        if not hasattr(self, "_dim"):
+            self._dim = len(self.embed(["probe"])[0])
+        return self._dim
+
 
 class OpenAIEmbedder(Embedder):
     def __init__(self, base_url: str, api_key: str, model: str):
@@ -85,6 +91,12 @@ class OpenAIEmbedder(Embedder):
         data.sort(key=lambda d: d["index"])
         return [d["embedding"] for d in data]
 
+    @property
+    def dim(self) -> int:
+        if not hasattr(self, "_dim"):
+            self._dim = len(self.embed(["probe"])[0])
+        return self._dim
+
 
 _hash_fb = HashEmbedder()
 _primary: Embedder | None = None
@@ -95,9 +107,18 @@ class _FallbackEmbedder(Embedder):
         if _primary is not None:
             try:
                 return _primary.embed(texts)
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 log.warning("primary embedder failed (%s); falling back to hash", e)
         return _hash_fb.embed(texts)
+
+    @property
+    def dim(self) -> int:
+        if _primary is not None:
+            try:
+                return _primary.dim
+            except Exception:
+                pass
+        return _hash_fb.dim
 
 
 def get_embedder() -> _FallbackEmbedder:
@@ -145,7 +166,7 @@ class Reranker:
             from sentence_transformers import CrossEncoder  # type: ignore
 
             self._ce = CrossEncoder(settings.reranker_model)
-        except Exception:  # noqa: BLE001
+        except Exception:
             self._ce = None
         self._lex = LexicalReranker()
 
@@ -157,7 +178,7 @@ class Reranker:
             s = self._ce.predict(pairs)
             order = sorted(range(len(docs)), key=lambda i: -float(s[i]))[:top_k]
             return [(i, float(s[i])) for i in order]
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             log.warning("cross-encoder failed (%s); lexical fallback", e)
             return self._lex.rerank(query, docs, top_k)
 
@@ -194,22 +215,43 @@ class VectorStore:
         schema = pa.schema(
             [
                 pa.field("id", pa.string()),
-                pa.field("vector", pa.list_(pa.float32(), 512)),
+                pa.field("vector", pa.list_(pa.float32(), get_embedder().dim)),
                 pa.field("source_id", pa.string()),
                 pa.field("seq", pa.int64()),
             ]
         )
         return self.db.create_table(name, schema=schema, exist_ok=True)
 
+    def _ensure_kv_table(self, name: str):
+        """{id, vector, title} 结构的通用向量表（notes / titles）。"""
+        if name in self._tables():
+            return self.db.open_table(name)
+        import pyarrow as pa
+
+        schema = pa.schema(
+            [
+                pa.field("id", pa.string()),
+                pa.field("vector", pa.list_(pa.float32(), get_embedder().dim)),
+                pa.field("title", pa.string()),
+            ]
+        )
+        return self.db.create_table(name, schema=schema, exist_ok=True)
+
+    def _replace(self, t, rows: list[dict]) -> None:
+        import contextlib
+
+        import pyarrow as pa
+
+        ids = [r["id"] for r in rows]
+        with contextlib.suppress(Exception):
+            t.delete(f"id IN ({','.join(repr(i) for i in ids)})")
+        t.add(pa.Table.from_pylist(rows))
+
     def upsert_segments(self, rows: list[dict]) -> None:
         """rows: [{id, vector, source_id, seq}]"""
         if not rows:
             return
-        import pyarrow as pa
-
-        t = self._table("segments")
-        data = pa.Table.from_pylist(rows)
-        t.add(data)  # 幂等性由调用方先 delete 保证
+        self._replace(self._table("segments"), rows)
 
     def delete_segments(self, ids: list[str]) -> None:
         if not ids:
@@ -232,20 +274,7 @@ class VectorStore:
         """rows: [{id, vector, title}]"""
         if not rows:
             return
-        import pyarrow as pa
-
-        if "notes" in self._tables():
-            t = self.db.open_table("notes")
-        else:
-            schema = pa.schema(
-                [
-                    pa.field("id", pa.string()),
-                    pa.field("vector", pa.list_(pa.float32(), 512)),
-                    pa.field("title", pa.string()),
-                ]
-            )
-            t = self.db.create_table("notes", schema=schema, exist_ok=True)
-        t.add(pa.Table.from_pylist(rows))
+        self._replace(self._ensure_kv_table("notes"), rows)
 
     def delete_notes(self, ids: list[str]) -> None:
         if not ids:
@@ -260,6 +289,25 @@ class VectorStore:
         if t.count_rows() == 0:
             return []
         return t.search(vector).limit(k).to_list()
+
+    def upsert_titles(self, rows: list[dict]) -> None:
+        """rows: [{id (source_id), vector, title}]"""
+        if not rows:
+            return
+        self._replace(self._ensure_kv_table("titles"), rows)
+
+    def search_titles(self, vector: list[float], k: int = 5) -> list[dict]:
+        if "titles" not in self._tables():
+            return []
+        t = self.db.open_table("titles")
+        if t.count_rows() == 0:
+            return []
+        return t.search(vector).limit(k).to_list()
+
+    def delete_titles(self, ids: list[str]) -> None:
+        if not ids or "titles" not in self._tables():
+            return
+        self.db.open_table("titles").delete(f"id IN ({','.join(repr(i) for i in ids)})")
 
 
 _store: VectorStore | None = None

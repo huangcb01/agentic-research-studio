@@ -238,6 +238,26 @@ CREATE TRIGGER IF NOT EXISTS segments_au AFTER UPDATE ON segments BEGIN
 END;
 """,
     ),
+    (
+        3,
+        """
+CREATE TABLE IF NOT EXISTS digest_runs (
+    id TEXT PRIMARY KEY,
+    ts TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    profile_version INTEGER NOT NULL DEFAULT 0,
+    log TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS pdf_highlights (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    page INTEGER NOT NULL,
+    quad TEXT DEFAULT '[]',
+    text TEXT DEFAULT '',
+    ts TEXT NOT NULL
+);
+""",
+    ),
 ]
 
 FTS_AVAILABLE = True
@@ -306,19 +326,27 @@ def init_db() -> None:
             FTS_AVAILABLE = False
 
 
+def _args(args) -> tuple:
+    if args is None:
+        return ()
+    if isinstance(args, (tuple, list)):
+        return tuple(args)
+    return (args,)
+
+
 def q(sql: str, args: tuple = ()) -> list[dict]:
-    rows = get_conn().execute(sql, args).fetchall()
+    rows = get_conn().execute(sql, _args(args)).fetchall()
     return [dict(r) for r in rows]
 
 
 def one(sql: str, args: tuple = ()) -> dict | None:
-    row = get_conn().execute(sql, args).fetchone()
+    row = get_conn().execute(sql, _args(args)).fetchone()
     return dict(row) if row is not None else None
 
 
 def x(sql: str, args: tuple = ()) -> int:
     conn = get_conn()
-    cur = conn.execute(sql, args)
+    cur = conn.execute(sql, _args(args))
     conn.commit()
     return cur.lastrowid or 0
 

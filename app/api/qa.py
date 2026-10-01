@@ -1,0 +1,87 @@
+"""QA API：会话 + SSE 流式问答（步骤时间线 + 最终答案 + 已核验引用）。"""
+
+from __future__ import annotations
+
+import asyncio
+
+from fastapi import APIRouter, HTTPException
+from sse_starlette.sse import EventSourceResponse
+
+from app.core import db, util
+from app.qa import agent
+
+router = APIRouter()
+
+
+@router.post("/sessions")
+def create_session(body: dict | None = None):
+    sid = util.new_id("q_")
+    title = (body or {}).get("title", "")
+    db.x("INSERT INTO qa_sessions(id, title, created_at) VALUES (?,?,?)", (sid, title, util.utcnow()))
+    return {"session_id": sid}
+
+
+@router.get("/sessions")
+def list_sessions():
+    return {"sessions": db.q("SELECT id, title, created_at FROM qa_sessions ORDER BY created_at DESC")}
+
+
+@router.get("/sessions/{sid}")
+def get_session(sid: str):
+    s = db.one("SELECT * FROM qa_sessions WHERE id=?", (sid,))
+    if not s:
+        raise HTTPException(404, "session not found")
+    msgs = db.q("SELECT role, content, citations, steps, ts FROM qa_messages WHERE session_id=? ORDER BY ts", (sid,))
+    return {**s, "messages": msgs}
+
+
+@router.post("/sessions/{sid}/ask")
+def ask(sid: str, body: dict):
+    if not db.one("SELECT id FROM qa_sessions WHERE id=?", (sid,)):
+        raise HTTPException(404, "session not found")
+    question = (body.get("question") or "").strip()
+    if not question:
+        raise HTTPException(400, "question required")
+    scope = body.get("scope") or {}
+    depth = body.get("depth", "fast")
+    max_turns = 4 if depth == "fast" else 12
+
+    db.x(
+        "INSERT INTO qa_messages(id,session_id,role,scope,content,citations,steps,ts) VALUES (?,?,?,?,?,?,?,?)",
+        (util.new_id("m_"), sid, "user", util.dumps(scope), question, "[]", "[]", util.utcnow()),
+    )
+    if not (db.one("SELECT title FROM qa_sessions WHERE id=?", (sid,)) or {}).get("title"):
+        db.x("UPDATE qa_sessions SET title=? WHERE id=?", (question[:40], sid))
+    return EventSourceResponse(_stream(sid, question, scope, max_turns))
+
+
+async def _stream(sid: str, question: str, scope: dict, max_turns: int):
+    loop = asyncio.get_running_loop()
+    q: asyncio.Queue = asyncio.Queue()
+
+    def on_event(ev: dict) -> None:
+        loop.call_soon_threadsafe(q.put_nowait, {"event": "step", "data": util.dumps(ev)})
+
+    def worker() -> None:
+        try:
+            result = agent.ask(question, scope, max_turns, on_event=on_event)
+            db.x(
+                "INSERT INTO qa_messages(id,session_id,role,scope,content,citations,steps,ts) VALUES (?,?,?,?,?,?,?,?)",
+                (util.new_id("m_"), sid, "assistant", util.dumps(scope), result.get("answer", ""),
+                 util.dumps(result.get("citations", [])), util.dumps(result.get("steps", [])), util.utcnow()),
+            )
+            done = {"answer": result.get("answer", ""), "citations": result.get("citations", []),
+                    "truncated": result.get("truncated", False)}
+            loop.call_soon_threadsafe(q.put_nowait, {"event": "done", "data": util.dumps(done)})
+        except Exception as e:
+            loop.call_soon_threadsafe(q.put_nowait, {"event": "error", "data": str(e)})
+        finally:
+            loop.call_soon_threadsafe(q.put_nowait, None)
+
+    fut = loop.run_in_executor(None, worker)
+    while True:
+        ev = await q.get()
+        if ev is None:
+            break
+        yield ev
+    await fut

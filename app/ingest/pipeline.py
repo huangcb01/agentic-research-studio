@@ -1,0 +1,127 @@
+"""入库编排：prepare(快,同步) + run_ingest(慢,后台 job)。
+
+prepare: 存 raw → 解析 → 去重 → 建 source 行(parsing)。
+run_ingest: 分段+嵌入 → 生成笔记 → 分类 → 置 ready。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+from app.core import db, store, tasks, util
+from app.core.vectors import get_embedder, get_vector_store
+from app.ingest import dedup, parsers
+from app.notes import generator, service
+
+
+def _detect_stype(filename: str, source_type: str) -> str:
+    if source_type:
+        return source_type
+    f = filename.lower()
+    if f.endswith((".ppt", ".pptx")):
+        return "slides"
+    if f.endswith(".pdf"):
+        return "paper"
+    return "paper"
+
+
+def prepare(data: bytes, filename: str, source_type: str = "", external_id: str = "", url: str = "") -> dict:
+    raw_rel, _ = store.save_bytes(data, filename)
+    chash = hashlib.sha256(data).hexdigest()
+    parsed = parsers.parse(data, filename, source_type)
+    title = parsed.title or filename
+
+    hard, soft = dedup.check(external_id, chash, title, parsed.authors)
+    if hard:
+        existing, reason = hard
+        db.record_event("system", "dedup-hit", existing["id"], {"reason": reason, "filename": filename})
+        return {"duplicate_of": existing["id"], "source_id": existing["id"], "reason": reason, "title": existing["title"]}
+
+    source_id = util.new_id("src_")
+    db.x(
+        "INSERT INTO sources(id,type,title,authors,external_id,dedup_key,url,status,meta,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (source_id, _detect_stype(filename, source_type), title, parsed.authors, external_id, chash, url,
+         "parsing", json.dumps(parsed.meta, ensure_ascii=False), util.utcnow()),
+    )
+    db.x(
+        "INSERT INTO source_files(id,source_id,raw_path,filename,version,ts) VALUES (?,?,?,?,1,?)",
+        (util.new_id("f_"), source_id, raw_rel, filename, util.utcnow()),
+    )
+    return {"source_id": source_id, "title": title, "parsed": parsed, "raw": raw_rel, "suggestions": soft}
+
+
+def _store_segments(source_id: str, parsed) -> None:
+    emb = get_embedder()
+    vs = get_vector_store()
+    seg_rows, vec_rows, texts = [], [], []
+    for i, seg in enumerate(parsed.segments):
+        sid = util.seg_id(source_id, i)
+        h = hashlib.sha256(seg.text.encode()).hexdigest()[:16]
+        seg_rows.append((sid, source_id, i, seg.kind, seg.heading_path,
+                         json.dumps(seg.locator, ensure_ascii=False), seg.text, h))
+        texts.append(seg.text)
+    if texts:
+        vecs = emb.embed(texts)
+        vec_rows = [
+            {"id": util.seg_id(source_id, i), "vector": [float(x) for x in v], "source_id": source_id, "seq": i}
+            for i, v in enumerate(vecs)
+        ]
+    db.exec_many(
+        "INSERT INTO segments(id, source_id, seq, kind, heading_path, locator, text, hash) VALUES (?,?,?,?,?,?,?,?)",
+        seg_rows,
+    )
+    vs.upsert_segments(vec_rows)
+
+
+def _store_title(source_id: str, title: str, authors: str) -> None:
+    try:
+        vec = get_embedder().embed([f"{title} {authors}"])[0]
+        get_vector_store().upsert_titles([{"id": source_id, "vector": [float(x) for x in vec], "title": title}])
+    except Exception:
+        pass
+
+
+def _classify(source_id: str, note_id: str) -> None:
+    try:
+        from app.classify import tree as classify
+
+        classify.on_ingest(source_id, note_id)
+    except Exception:
+        db.record_event("agent:classifier", "classify-skip", source_id)
+
+
+def run_ingest(source_id: str, parsed, job_id: str = "") -> dict:
+    def progress(p: float, msg: str = "") -> None:
+        if job_id:
+            tasks.set_progress(job_id, p, msg)
+
+    progress(0.3, "分段 + 嵌入")
+    _store_segments(source_id, parsed)
+    meta = db.one("SELECT title, authors FROM sources WHERE id=?", (source_id,))
+    _store_title(source_id, meta["title"], meta["authors"] or "")
+
+    progress(0.6, "生成笔记")
+    note_id = service.create_note(meta["title"], [source_id])
+    md = generator.generate_note_md(meta["title"], [source_id])
+    service.persist_note(note_id, md, "ai")
+
+    progress(0.85, "分类")
+    _classify(source_id, note_id)
+
+    db.x("UPDATE sources SET status='ready' WHERE id=?", (source_id,))
+    db.record_event("agent:ingest", "source-ready", source_id, {"note_id": note_id, "segments": parsed.n_segments})
+    progress(1.0, "完成")
+    return {"source_id": source_id, "note_id": note_id, "segments": parsed.n_segments}
+
+
+def reindex_source(source_id: str) -> int:
+    f = db.one("SELECT raw_path, filename FROM source_files WHERE source_id=? ORDER BY version DESC LIMIT 1", (source_id,))
+    if not f:
+        return 0
+    data = store.read_bytes(f["raw_path"])
+    parsed = parsers.parse(data, f["filename"])
+    db.x("DELETE FROM segments WHERE source_id=?", (source_id,))
+    get_vector_store().delete_segments([util.seg_id(source_id, i) for i in range(20000)])
+    _store_segments(source_id, parsed)
+    return parsed.n_segments

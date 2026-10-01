@@ -1,0 +1,180 @@
+"""自动层级分类：增量归类 + 冷启动聚类命名 + 用户反馈闭环。
+
+- 每个来源/笔记入库时归类到现有主题，或新建主题。
+- 用户可移动/重命名/合并/锁定；反馈写入 classification_feedback，用于后续命名与打分。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from app.agents.prompts import CLASSIFY_ASSIGN_SYS, CLASSIFY_NAME_SYS
+from app.core import db, llm, util
+
+
+def _slug(name: str) -> str:
+    s = re.sub(r"[^\w\u4e00-\u9fff]+", "-", name.strip()).strip("-").lower()
+    return s or "cat"
+
+
+def create_category(name: str, parent_id: str = "", description: str = "") -> str:
+    cid = util.new_id("c_")
+    db.x(
+        "INSERT INTO categories(id, parent_id, name, slug, description, confidence, user_locked, ts) VALUES (?,?,?,?,?,0.6,0,?)",
+        (cid, parent_id, name, _slug(name), description, util.utcnow()),
+    )
+    return cid
+
+
+def _item_text(item_kind: str, item_id: str) -> str:
+    if item_kind == "source":
+        r = db.one("SELECT title, authors FROM sources WHERE id=?", (item_id,))
+        return f"{r['title']} {r['authors']}" if r else item_id
+    r = db.one("SELECT title FROM notes WHERE id=?", (item_id,))
+    return r["title"] if r else item_id
+
+
+def _name_for(samples: list[str]) -> str:
+    samples = [s for s in samples if s][:8]
+    fallback = samples[0][:24] if samples else "未分类"
+    try:
+        res = llm.get_cheap().chat(
+            [
+                {"role": "system", "content": CLASSIFY_NAME_SYS},
+                {"role": "user", "content": json.dumps({"clusters": [{"samples": samples}]}, ensure_ascii=False)},
+            ],
+            temperature=0.2,
+        )
+        data = util.jloads(res.content, {})
+        names = data.get("names") or []
+        if names and names[0].strip():
+            return names[0].strip()[:40]
+    except Exception:
+        pass
+    return fallback
+
+
+def _assign(item_kind: str, item_id: str, cat_id: str, origin: str) -> None:
+    db.x(
+        "INSERT OR REPLACE INTO category_items(category_id, item_kind, item_id, score, origin) VALUES (?,?,?,?,?)",
+        (cat_id, item_kind, item_id, 0.7, origin),
+    )
+
+
+def on_ingest(source_id: str, note_id: str) -> str | None:
+    cats = db.q("SELECT * FROM categories")
+    text = _item_text("source", source_id) or _item_text("note", note_id)
+
+    if not cats:
+        name = _name_for([text])
+        cid = create_category(name)
+        _assign("source", source_id, cid, "auto")
+        if note_id:
+            _assign("note", note_id, cid, "auto")
+            db.x("UPDATE notes SET category_id=?, updated_at=? WHERE id=?", (cid, util.utcnow(), note_id))
+        db.record_event("agent:classifier", "cat-created", cid, {"name": name})
+        return cid
+
+    candidates = [c["name"] for c in cats]
+    target_name = None
+    try:
+        res = llm.get_cheap().chat(
+            [
+                {"role": "system", "content": CLASSIFY_ASSIGN_SYS},
+                {"role": "user", "content": f"TEXT: {text[:300]}\nCANDIDATES: {', '.join(candidates)}"},
+            ],
+            temperature=0.0,
+        )
+        data = util.jloads(res.content, {})
+        target_name = (data.get("category") or "").strip() or None
+    except Exception:
+        target_name = None
+
+    if target_name and target_name != "NEW":
+        cat = next((c for c in cats if c["name"] == target_name), None)
+        if cat is None:  # 名称近似
+            cat = next((c for c in cats if c["name"] in target_name or target_name in c["name"]), None)
+        if cat:
+            _assign("source", source_id, cat["id"], "auto")
+            if note_id:
+                _assign("note", note_id, cat["id"], "auto")
+                db.x("UPDATE notes SET category_id=?, updated_at=? WHERE id=?", (cat["id"], util.utcnow(), note_id))
+            return cat["id"]
+
+    # 新建主题
+    name = _name_for([text])
+    cid = create_category(name)
+    _assign("source", source_id, cid, "auto")
+    if note_id:
+        _assign("note", note_id, cid, "auto")
+        db.x("UPDATE notes SET category_id=?, updated_at=? WHERE id=?", (cid, util.utcnow(), note_id))
+    db.record_event("agent:classifier", "cat-created", cid, {"name": name})
+    return cid
+
+
+def move_item(item_kind: str, item_id: str, from_cat: str, to_cat: str) -> None:
+    if from_cat:
+        db.x("DELETE FROM category_items WHERE category_id=? AND item_kind=? AND item_id=?", (from_cat, item_kind, item_id))
+    db.x(
+        "INSERT OR REPLACE INTO category_items(category_id, item_kind, item_id, score, origin) VALUES (?,?,?,?, 'user')",
+        (to_cat, item_kind, item_id, 1.0),
+    )
+    db.x(
+        "INSERT INTO classification_feedback(id, item_kind, item_id, from_cat, to_cat, ts) VALUES (?,?,?,?,?,?)",
+        (util.new_id("fb_"), item_kind, item_id, from_cat, to_cat, util.utcnow()),
+    )
+    if item_kind == "note" and to_cat:
+        cat = db.one("SELECT id FROM categories WHERE id=?", (to_cat,))
+        if cat:
+            db.x("UPDATE notes SET category_id=? WHERE id=?", (to_cat, item_id))
+
+
+def recluster() -> dict:
+    """冷启动/重聚类：标题向量贪心聚类 → LLM 命名 → 建主题。admin 可触发。"""
+    from app.core.vectors import get_embedder
+
+    items = [
+        {"kind": "source", "id": r["id"], "text": f"{r['title']} {r['authors'] or ''}".strip()}
+        for r in db.q("SELECT id, title, authors FROM sources")
+    ]
+    items += [{"kind": "note", "id": r["id"], "text": r["title"]} for r in db.q("SELECT id, title FROM notes")]
+    if not items:
+        return {"clusters": 0}
+    vecs = get_embedder().embed([it["text"] for it in items])
+
+    clusters: list[list[int]] = []
+    centers: list[list[float]] = []
+    for i, v in enumerate(vecs):
+        best, bci = -1.0, -1
+        for ci, c in enumerate(centers):
+            s = sim_of(v, c)
+            if s > best:
+                best, bci = s, ci
+        if bci >= 0 and best > 0.80:
+            clusters[bci].append(i)
+            centers[bci] = [a + b for a, b in zip(centers[bci], v, strict=False)]
+        else:
+            clusters.append([i])
+            centers.append(list(v))
+
+    db.x("DELETE FROM category_items WHERE origin='auto'")
+    made = 0
+    for cl in clusters:
+        name = _name_for([items[i]["text"] for i in cl][:8])
+        cid = create_category(name)
+        made += 1
+        for i in cl:
+            it = items[i]
+            _assign(it["kind"], it["id"], cid, "auto")
+            if it["kind"] == "note":
+                db.x("UPDATE notes SET category_id=? WHERE id=?", (cid, it["id"]))
+    return {"clusters": made}
+
+
+def sim_of(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b, strict=False)) / (1e-9 + _norm(a) * _norm(b))
+
+
+def _norm(v: list[float]) -> float:
+    return sum(x * x for x in v) ** 0.5

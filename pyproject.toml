@@ -42,8 +42,19 @@ module-name = "app"
 module-root = "."
 
 [tool.ruff]
-line-length = 110
+# 内嵌 prompt / SQL 字符串较长，放宽行长
+line-length = 160
 target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = [
+    "RUF001",  # 中文注释/字符串的"歧义 Unicode"误报
+    "RUF002",
+    "RUF003",
+    "B008",    # FastAPI 默认参数调用（File/Form）
+    "UP031",   # SQL 占位符用 % 生成 ? 串
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
