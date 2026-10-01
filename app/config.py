@@ -1,0 +1,44 @@
+"""Application settings (env / .env driven, prefix KB_).
+
+完整说明见 .env.example 与 docs/PLAN.md 第 4 节。
+"""
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_prefix="KB_", extra="ignore")
+
+    # 数据目录（raw / notes / vectors / kb.db，全部本地）
+    data_dir: str = "data"
+
+    # --- LLM（OpenAI 兼容端点）---
+    # 强模型：笔记写作 / QA / 分类命名 / TL;DR / 研究综合
+    llm_strong_base_url: str = ""
+    llm_strong_api_key: str = ""
+    llm_strong_model: str = ""
+    # 廉价模型：关键词抽取 / 反馈解析 / 打分
+    llm_cheap_base_url: str = ""
+    llm_cheap_api_key: str = ""
+    llm_cheap_model: str = ""
+
+    # --- 嵌入 / 重排（本地为主）---
+    # embed_mode: ollama | local | openai
+    embed_mode: str = "ollama"
+    embed_model: str = "bge-m3"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    reranker_model: str = "BAAI/bge-reranker-v2-m3"
+
+    # --- 部署 / 同步 ---
+    # 只有主节点跑每日雷达等定时任务（双机一主一从）
+    is_primary: bool = True
+    bind_host: str = "127.0.0.1"
+    # 绑定非 127.0.0.1 时必须开启认证（应用会拒绝裸奔启动）
+    auth_enabled: bool = False
+
+    # --- 每日雷达 ---
+    arxiv_categories: list[str] = ["cs.CL", "cs.LG", "cs.AI", "cs.IR"]
+    digest_size: int = 8
+
+
+settings = Settings()

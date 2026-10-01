@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+
+# Runtime data (never commit)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Environment
+.env
+!.env.example
+
+# Frontend (later)
+node_modules/
+.next/
+out/
+
+# Local tool state
+.code-review-graph/
