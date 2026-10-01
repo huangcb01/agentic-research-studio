@@ -258,6 +258,48 @@ CREATE TABLE IF NOT EXISTS pdf_highlights (
 );
 """,
     ),
+    (
+        4,
+        """
+CREATE TABLE IF NOT EXISTS lint_issues (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,           -- dead-anchor | orphan-note | empty-section | stale-index | duplicate | contradiction
+    severity TEXT NOT NULL DEFAULT 'warn',
+    target_kind TEXT DEFAULT '',  -- source | note | segment
+    target_id TEXT DEFAULT '',
+    detail TEXT DEFAULT '',
+    payload TEXT DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'open',  -- open | fixed | ignored
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lint_status ON lint_issues(status);
+
+CREATE TABLE IF NOT EXISTS compilations (
+    category_id TEXT PRIMARY KEY,
+    rev INTEGER NOT NULL DEFAULT 1,
+    md TEXT NOT NULL,
+    ts TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS research_runs (
+    id TEXT PRIMARY KEY,
+    question TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',  -- running | done | failed
+    note_id TEXT DEFAULT '',
+    log TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    finished_at TEXT DEFAULT ''
+);
+""",
+    ),
+    (
+        5,
+        """
+ALTER TABLE pdf_highlights ADD COLUMN note_id TEXT DEFAULT '';
+ALTER TABLE pdf_highlights ADD COLUMN seq INTEGER DEFAULT -1;
+CREATE INDEX IF NOT EXISTS idx_highlights_source ON pdf_highlights(source_id);
+""",
+    ),
 ]
 
 FTS_AVAILABLE = True

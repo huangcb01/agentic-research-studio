@@ -285,15 +285,15 @@ def _mock_skim(user: str) -> list[str]:
 def _mock_research_report(user: str) -> str:
     topic = re.search(r"TOPIC:\s*(.+?)(?:\n|$)", user)
     t = topic.group(1).strip() if topic else user[:60]
-    return f"""<!-- auto:begin:概述 -->
+    return f"""<!-- auto:begin:overview -->
 关于「{t}」的研究综述（mock 报告）：现有工作可分为两条主线。
-<!-- auto:end -->
+<!-- auto:end:overview -->
 
 ## 子问题 A
-（mock）证据见引用片段。`[[@src:mock#0]]`
+（mock）证据见引用片段。
 
 ## 子问题 B
-（mock）证据见引用片段。`[[@src:mock#1]]`
+（mock）证据见引用片段。
 
 ## 结论
 （mock）综合来看，该方向仍有开放问题。

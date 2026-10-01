@@ -71,11 +71,11 @@ def persist_note(note_id: str, md: str, actor: str) -> str:
     return md
 
 
-def create_note(title: str, source_ids: list[str]) -> str:
+def create_note(title: str, source_ids: list[str], note_type: str = "note") -> str:
     note_id = util.new_id("n_")
     db.x(
         "INSERT INTO notes(id, title, md_path, type, category_id, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-        (note_id, title, note_rel(note_id), "note", "", "draft", db.utcnow(), db.utcnow()),
+        (note_id, title, note_rel(note_id), note_type, "", "draft", db.utcnow(), db.utcnow()),
     )
     return note_id
 

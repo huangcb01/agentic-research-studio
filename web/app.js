@@ -242,7 +242,7 @@ function diffHtml(diffText) {
 
 /* ================= 路由 ================= */
 
-const TITLES = { radar: "每日雷达", sources: "来源", notes: "笔记", cats: "分类", qa: "问答", settings: "设置" };
+const TITLES = { radar: "每日雷达", sources: "来源", notes: "笔记", cats: "分类", qa: "问答", research: "深度研究", lint: "体检", settings: "设置" };
 
 async function route() {
   const hash = location.hash || "#/radar";
@@ -264,6 +264,8 @@ async function route() {
     else if (name === "notes") await viewNote(id);
     else if (name === "cats") await viewCats();
     else if (name === "qa") await viewQA();
+    else if (name === "research") await viewResearch();
+    else if (name === "lint") await viewLint();
     else if (name === "settings") await viewSettings();
     else location.hash = "#/radar";
   } catch (e) {
@@ -277,7 +279,10 @@ window.addEventListener("hashchange", route);
 /* ================= 每日雷达 ================= */
 
 async function viewRadar() {
-  const [d, pf] = await Promise.all([api("/api/digest/latest?limit=30"), api("/api/digest/profile")]);
+  const [d, pf, ups] = await Promise.all([
+    api("/api/digest/latest?limit=30"), api("/api/digest/profile"),
+    api("/api/digest/updates").catch(() => ({ updates: [] })),
+  ]);
   const { run, items } = d;
   const prof = pf.profile, drift = pf.drift || {};
   const chips = (arr) => (arr || []).map((k) => `<span class="tag">${esc(k)}</span>`).join("") || '<span style="color:var(--ink-3);font-size:12px">（空）</span>';
@@ -295,6 +300,18 @@ async function viewRadar() {
       ${prof.blacklist?.length ? `<div style="color:var(--ink-3)">屏蔽词：${chips(prof.blacklist)}</div>` : ""}
     </div>
   </div>`;
+  if ((ups.updates || []).length) {
+    html += `<div class="panel"><h3>版本更新（arXiv 新版）</h3>`;
+    for (const u of ups.updates) {
+      html += `<div class="radar-item">
+        <div>${u.title ? `<a class="radar-title" href="${u.source_id ? "#/sources/" + esc(u.source_id) : "#"}">${esc(u.title)}</a>` : '<span class="radar-title">（论文）</span>'}</div>
+        <div class="radar-meta">${fmtTs(u.ts)}</div>
+        <div class="tldr">${esc(u.tldr)}</div>
+        ${u.why_you ? `<div class="why">${esc(u.why_you)}</div>` : ""}
+      </div>`;
+    }
+    html += `</div>`;
+  }
   html += `<div class="panel"><h3>今日推荐</h3>`;
   if (!items.length) {
     html += `<div class="empty">雷达还没发现东西。<br><div class="act"><button class="btn primary" id="run-radar-2">运行一次（抓取 arXiv 并生成摘要）</button></div></div>`;
@@ -464,6 +481,8 @@ async function viewSourceDetail(id, q) {
   const seg = q.get("seg");
   const segs = (await api(`/api/sources/${id}/segments?limit=500`)).segments;
   const bib = (await api(`/api/sources/${id}/bibtex`)).bibtex;
+  const hls = (await api(`/api/sources/${id}/highlights`).catch(() => ({ highlights: [] }))).highlights || [];
+  const hlSeqs = new Set(hls.map((h) => h.seq).filter((x) => x != null && x >= 0));
   const html = `<div class="page page-narrow">
   <div class="note-bar"><a href="#/sources" class="btn mini">← 来源列表</a>
     <button class="btn mini" id="dl">下载原件</button>
@@ -484,15 +503,38 @@ async function viewSourceDetail(id, q) {
   </dl>
   <div class="panel"><h3>BibTeX</h3><pre class="blob" id="bib-box">${esc(bib || "（无）")}</pre></div>
   <div class="panel"><h3>片段（${segs.length}）</h3><div id="segs">
-    ${segs.map((g) => `<div class="seg" id="seg-${g.seq}">
-      <div class="loc">[${g.seq}] ${esc(g.heading_path || g.kind)}${g.locator ? " · " + esc(fmtLoc(g.locator)) : ""}</div>
+    ${segs.map((g) => `<div class="seg${hlSeqs.has(g.seq) ? " hl" : ""}" id="seg-${g.seq}">
+      <div class="loc">[${g.seq}] ${esc(g.heading_path || g.kind)}${g.locator ? " · " + esc(fmtLoc(g.locator)) : ""}
+        <span class="seg-ops">
+          <button class="btn mini" data-hl="${g.seq}" title="高亮/取消高亮此片段">${hlSeqs.has(g.seq) ? "★ 已高亮" : "☆ 高亮"}</button>
+          <button class="btn mini" data-tr="${g.seq}" title="翻译此片段（术语进 glossary 缓存）">译</button>
+        </span></div>
       <div>${esc(g.text)}</div>
+      <div class="tr-out" id="tr-${g.seq}"></div>
     </div>`).join("") || '<div class="empty">无片段</div>'}
   </div></div></div>`;
   $("#view").innerHTML = html;
   const lastFile = (s.files || []).slice(-1)[0];
   $("#dl").onclick = () => downloadBlob(`/api/sources/${id}/file`, lastFile?.filename || "file");
   $("#copy-bib").onclick = () => { navigator.clipboard.writeText(bib); toast("BibTeX 已复制"); };
+  $$("#view [data-hl]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const r = await api(`/api/sources/${id}/highlights`, { method: "POST", body: { seq: Number(b.dataset.hl) } });
+      toast(r.highlighted ? "已高亮" : "已取消高亮");
+      route();
+    } catch (e) { toast(e.message, true); b.disabled = false; }
+  }));
+  $$("#view [data-tr]").forEach((b) => (b.onclick = async () => {
+    const seq = b.dataset.tr;
+    const g = segs.find((x) => String(x.seq) === seq);
+    const out = $("#tr-" + seq);
+    out.innerHTML = '<span style="color:var(--ink-3);font-size:12px">翻译中…</span>';
+    try {
+      const r = await api("/api/sources/translate", { method: "POST", body: { text: (g?.text || "").slice(0, 400) } });
+      out.innerHTML = `<div class="tr-box">${esc(r.zh)}${r.cached ? ' <span class="tag">术语表</span>' : ""}</div>`;
+    } catch (e) { out.innerHTML = `<span style="color:var(--danger);font-size:12px">${esc(e.message)}</span>`; }
+  }));
   $("#del-src").onclick = () => confirmModal(`删除来源 ${s.title || s.id}？原始文件保留，片段与向量将删除。`, async () => {
     await api("/api/sources/" + id, { method: "DELETE" });
     toast("已删除");
@@ -735,10 +777,18 @@ async function viewCats() {
     catSel = cid;
     const box = $("#cat-items");
     box.innerHTML = '<div class="empty">载入中…</div>';
-    const r = await api("/api/categories/" + cid + "/items");
+    const [r, comp] = await Promise.all([
+      api("/api/categories/" + cid + "/items"),
+      api("/api/compile/" + cid).catch(() => null),
+    ]);
     const names = {};
     (function walk(ns) { for (const c of ns || []) { names[c.id] = c.name; walk(c.children); } })(d.tree);
     box.innerHTML = `<h3>分类内容</h3>
+      <div style="display:flex;gap:8px;margin-bottom:10px">
+        <button class="btn mini" data-compile>📄 编译为 Wiki 页</button>
+        ${comp ? `<button class="btn mini" data-view-compile>查看已编译（rev ${comp.rev}）</button>` : ""}
+        <span style="font-size:11.5px;color:var(--ink-3);align-self:center">编译产物只读、可重新生成，不影响笔记</span>
+      </div>
       ${r.items.map((it) => `<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px">
         <span class="tag">${it.item_kind}</span>
         <span style="flex:1">${esc(it.source_title || it.note_title || it.item_id)}</span>
@@ -746,6 +796,20 @@ async function viewCats() {
           ${Object.entries(names).map(([k, v]) => `<option value="${k}" ${k === cid ? "disabled" : ""}>${esc(v)}</option>`).join("")}
         </select>
       </div>`).join("") || '<div class="empty">此分类暂无条目</div>'}`;
+    box.querySelector("[data-compile]").onclick = async () => {
+      toast("编译中…");
+      try {
+        const rr = await api("/api/compile/" + cid, { method: "POST" });
+        watchJob(rr.job_id, () => route());
+        route();
+      } catch (e) { toast(e.message, true); }
+    };
+    box.querySelector("[data-view-compile]")?.addEventListener("click", async () => {
+      try {
+        const c = await api("/api/compile/" + cid);
+        openModal(`编译 Wiki（rev ${c.rev} · ${fmtTs(c.ts)}）`, `<div class="doc" style="max-height:60vh;overflow:auto">${mdToHtml(c.md)}</div>`);
+      } catch (e) { toast(e.message, true); }
+    });
     box.querySelectorAll("[data-mv]").forEach((s) => s.onchange = async () => {
       if (!s.value) return;
       const [kind, iid] = s.dataset.mv.split(":");
@@ -820,7 +884,7 @@ async function viewQA() {
     <div class="qa-main">
       <div class="qa-toolbar">
         <span>范围</span>
-        <select id="q-scope-type"><option value="all">全库</option><option value="cat">按分类</option><option value="note">按笔记</option><option value="src">按来源</option></select>
+        <select id="q-scope-type"><option value="all">全库</option><option value="cat">按分类</option><option value="note">按笔记</option><option value="src">按来源</option><option value="global">全局综合</option></select>
         <select id="q-scope-val" class="hidden">
           ${Object.entries(catNames).map(([k, v]) => `<option value="cat:${k}">${esc(v)}</option>`).join("")}
           ${(notes.notes || []).map((n) => `<option value="note:${n.id}">${esc((n.title || n.id).slice(0, 30))}</option>`).join("")}
@@ -837,7 +901,11 @@ async function viewQA() {
     </div>
   </div></div>`;
   $("#view").innerHTML = html;
-  $("#q-scope-type").onchange = (e) => $("#q-scope-val").classList.toggle("hidden", e.target.value === "all");
+  $("#q-scope-type").onchange = (e) => {
+    const t = e.target.value;
+    $("#q-scope-val").classList.toggle("hidden", t === "all" || t === "global");
+    $("#q-depth").style.display = t === "global" ? "none" : "";
+  };
 
   function currentScope() {
     const t = $("#q-scope-type").value;
@@ -849,8 +917,9 @@ async function viewQA() {
   async function ask() {
     const q = $("#qa-q").value.trim();
     if (!q) return;
+    const isGlobal = $("#q-scope-type").value === "global";
     let sid = sessionStorage.getItem("kb_qa_sid");
-    if (!sid) {
+    if (!isGlobal && !sid) {
       sid = (await api("/api/qa/sessions", { method: "POST", body: { title: q.slice(0, 40) } })).session_id;
       sessionStorage.setItem("kb_qa_sid", sid);
     }
@@ -863,7 +932,7 @@ async function viewQA() {
     box.appendChild(mine);
     const ai = document.createElement("div");
     ai.className = "qa-msg ai";
-    ai.innerHTML = `<div class="who">KB</div>
+    ai.innerHTML = `<div class="who">KB${isGlobal ? " · 全局" : ""}</div>
       <details class="qa-steps" open><summary>推理过程</summary><ol id="steps-${Date.now()}"></ol></details>
       <div class="body cursor-blink" id="ans-${Date.now()}"></div>`;
     box.appendChild(ai);
@@ -879,34 +948,36 @@ async function viewQA() {
       box.scrollTop = box.scrollHeight;
     };
     try {
-      await sseAsk(sid, q, currentScope(), $("#q-depth").value, {
-        onStep: (ev) => {
-          if (ev.type === "tool_call") pushStep(`调用 <code>${esc(ev.name)}</code> ${esc(JSON.stringify(ev.args || {}).slice(0, 90))}`);
-          else if (ev.type === "tool_result") pushStep(`<span style="color:var(--acc-dk)">✓ ${esc(ev.name)}</span>`);
-        },
-        onDone: (d) => {
-          ai.querySelector(".qa-steps").removeAttribute("open");
-          ansEl.classList.remove("cursor-blink");
-          ansEl.innerHTML = mdToHtml(d.answer || "（无回答）");
-          if (d.citations?.length) {
-            ansEl.insertAdjacentHTML("beforeend",
-              `<div class="cites"><span class="lbl">引用（已核验）</span>` + d.citations.map(citeChip).join("") + "</div>");
-          }
-          if (d.truncated) ansEl.insertAdjacentHTML("beforeend", '<div style="color:var(--warn);font-size:12px;margin-top:6px">（已达推理轮数上限，回答可能被截断）</div>');
-          route();
-        },
-        onError: (msg) => {
-          ansEl.classList.remove("cursor-blink");
-          ansEl.innerHTML = `<span style="color:var(--danger)">${esc(msg)}</span>`;
-        },
-      });
+      await ssePost(isGlobal ? "/api/qa/global" : `/api/qa/sessions/${sid}/ask`,
+        isGlobal ? { question: q } : { question: q, scope: currentScope(), depth: $("#q-depth").value }, {
+          onStep: (ev) => {
+            if (ev.type === "tool_call") pushStep(`调用 <code>${esc(ev.name)}</code> ${esc(JSON.stringify(ev.args || {}).slice(0, 90))}`);
+            else if (ev.type === "tool_result") pushStep(`<span style="color:var(--acc-dk)">✓ ${esc(ev.name)}</span>`);
+            else pushStep(esc(ev.name || ev.text || ""));
+          },
+          onDone: (d) => {
+            ai.querySelector(".qa-steps").removeAttribute("open");
+            ansEl.classList.remove("cursor-blink");
+            ansEl.innerHTML = mdToHtml(d.answer || "（无回答）");
+            if (d.citations?.length) {
+              ansEl.insertAdjacentHTML("beforeend",
+                `<div class="cites"><span class="lbl">引用（已核验）</span>` + d.citations.map(citeChip).join("") + "</div>");
+            }
+            if (d.truncated) ansEl.insertAdjacentHTML("beforeend", '<div style="color:var(--warn);font-size:12px;margin-top:6px">（已达推理轮数上限，回答可能被截断）</div>');
+            route();
+          },
+          onError: (msg) => {
+            ansEl.classList.remove("cursor-blink");
+            ansEl.innerHTML = `<span style="color:var(--danger)">${esc(msg)}</span>`;
+          },
+        });
     } finally {
       $("#qa-go").disabled = false;
     }
   }
 
-  async function sseAsk(sid, question, scope, depth, cb) {
-    const r = await api(`/api/qa/sessions/${sid}/ask`, { method: "POST", body: { question, scope, depth } });
+  async function ssePost(url, body, cb) {
+    const r = await api(url, { method: "POST", body });
     const reader = r.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
@@ -967,16 +1038,115 @@ async function viewQA() {
   }
 }
 
+/* ================= 深度研究 ================= */
+
+async function viewResearch() {
+  const d = await api("/api/research?limit=30");
+  const runs = d.runs || [];
+  const stTag = (r) =>
+    r.status === "done" ? '<span class="tag acc">完成</span>'
+      : r.status === "failed" ? '<span class="tag" style="color:var(--danger)">失败</span>'
+      : '<span class="tag">进行中…</span>';
+  const html = `<div class="page">
+  <div class="panel">
+    <h3>发起深度研究</h3>
+    <div style="display:flex;gap:8px">
+      <input type="text" id="rs-q" placeholder="研究问题（例：RAG 的检索策略两年间如何演进？）" style="flex:1">
+      <button class="btn primary" id="rs-go">开始研究</button>
+    </div>
+    <div style="font-size:12px;color:var(--ink-3);margin-top:8px">
+      流程：拆解子问题 → 本地库检索 + arXiv/Semantic Scholar 检索 → 选文并自动入库 → 综合报告 → 锚点引用核验 → 生成研究笔记（type=research，随笔记同步与导出）。后台执行，可离开页面。
+    </div>
+  </div>
+  <div class="panel"><h3>研究记录</h3>
+    <table class="tbl"><tr><th style="width:70px">状态</th><th>问题</th><th style="width:130px">发起时间</th><th style="width:80px">报告</th><th>进度</th></tr>
+    ${runs.map((r) => `<tr>
+      <td>${stTag(r)}</td>
+      <td>${esc(r.question)}</td>
+      <td>${fmtTs(r.created_at)}</td>
+      <td>${r.note_id ? `<a href="#/notes/${r.note_id}">研究笔记</a>` : "—"}</td>
+      <td style="color:var(--ink-3);font-size:12px">${esc((r.log || "").slice(-140))}</td>
+    </tr>`).join("") || `<tr><td colspan="5"><div class="empty">还没有研究任务</div></td></tr>`}
+    </table>
+  </div></div>`;
+  $("#view").innerHTML = html;
+  $("#rs-go").onclick = async () => {
+    const q = $("#rs-q").value.trim();
+    if (!q) return;
+    try {
+      const r = await api("/api/research", { method: "POST", body: { question: q } });
+      toast("深度研究已启动（后台运行，可在「设置→后台任务」查看进度）");
+      watchJob(r.job_id, () => route());
+      route();
+    } catch (e) { toast(e.message, true); }
+  };
+  if (runs.some((r) => r.status === "running")) setTimeout(() => route(), 6000);
+}
+
+/* ================= 体检 ================= */
+
+async function viewLint() {
+  const d = await api("/api/lint/issues?status=all&limit=300");
+  const rows = d.issues || [];
+  const K = { "dead-anchor": "死链", "orphan-note": "孤儿", "empty-section": "空节", "stale-index": "索引缺失", duplicate: "重复", contradiction: "矛盾" };
+  const sevStyle = (sv) => (sv === "error" ? "color:var(--danger)" : sv === "warn" ? "color:var(--warn)" : "color:var(--ink-3)");
+  const html = `<div class="page">
+  <div class="panel">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <strong class="serif" style="font-size:15px">体检：${rows.filter((i) => i.status === "open").length} 个未处理问题</strong>
+      <span style="flex:1"></span>
+      <select id="li-fb"><option value="open">未处理</option><option value="all">全部</option><option value="fixed">已修复</option><option value="ignored">已忽略</option></select>
+      <button class="btn primary" id="lint-run">立即体检</button>
+    </div>
+    <div style="font-size:12px;color:var(--ink-3);margin-top:8px">
+      确定性检查（死链 / 孤儿 / 空节 / 索引缺失）+ LLM 检查（矛盾 / 重复）。问题按指纹去重；修好后下次体检自动标记「已修复」。
+    </div>
+  </div>
+  <div class="panel" style="padding:6px 10px">
+    <table class="tbl"><tr><th style="width:90px">类型</th><th style="width:56px">级别</th><th>问题</th><th style="width:64px">状态</th><th style="width:64px"></th></tr>
+    ${rows.map((i) => `<tr class="li-row" data-id="${i.id}" data-st="${i.status}">
+      <td><span class="tag">${K[i.kind] || esc(i.kind)}</span></td>
+      <td style="${sevStyle(i.severity)}">${esc(i.severity)}</td>
+      <td>${esc(i.detail)}${i.target_id ? ` <span class="mono" style="font-size:11px;color:var(--ink-3)">${esc(i.target_id)}</span>` : ""}</td>
+      <td>${esc(i.status)}</td>
+      <td style="text-align:right">${i.status === "open" ? `<button class="btn mini" data-ig="${i.id}">忽略</button>` : ""}</td>
+    </tr>`).join("") || `<tr><td colspan="5"><div class="empty">没有问题 🎉</div></td></tr>`}
+    </table>
+  </div></div>`;
+  $("#view").innerHTML = html;
+  const applyFilter = (st) =>
+    $$("#li-tbl .li-row, #view .li-row").forEach((tr) => (tr.style.display = st === "all" || tr.dataset.st === st ? "" : "none"));
+  applyFilter("open");
+  $("#li-fb").onchange = (e) => applyFilter(e.target.value);
+  $("#lint-run").onclick = async () => {
+    toast("体检运行中…");
+    try {
+      const r = await api("/api/lint/run", { method: "POST" });
+      watchJob(r.job_id, () => route());
+      route();
+    } catch (e) { toast(e.message, true); }
+  };
+  $$("#view [data-ig]").forEach((b) => (b.onclick = async () => {
+    try {
+      await api(`/api/lint/issues/${b.dataset.ig}/ignore`, { method: "POST" });
+      route();
+    } catch (e) { toast(e.message, true); }
+  }));
+}
+
 /* ================= 设置 ================= */
 
 const EDIT_FIELDS = [
   ["arxiv_categories", "arXiv 分类（逗号分隔）", "text"],
   ["digest_size", "每日推荐条数", "number"],
   ["arxiv_daily_limit", "每日抓取上限", "number"],
+  ["radar_sources", "雷达来源（arxiv, openreview, biorxiv 逗号分隔）", "text"],
+  ["radar_ignore_globs", "雷达忽略规则 glob（逗号分隔，匹配标题/作者）", "text"],
   ["radar_cron", "雷达 cron", "text"],
   ["weekly_cron", "周报 cron", "text"],
   ["lint_cron", "巡检 cron", "text"],
   ["s2_api_key", "Semantic Scholar API Key", "text"],
+  ["push_feishu_webhook", "飞书机器人 Webhook（日报推送，可空）", "text"],
   ["is_primary", "本节点为主节点（跑定时任务）", "bool"],
 ];
 
@@ -1011,6 +1181,7 @@ async function viewSettings() {
         <button class="btn" id="sy-resolve">消解冲突</button>
         <button class="btn" id="sy-rebuild">重建索引</button>
       </div>
+      <div id="sy-st" style="margin-top:10px;font-size:12.5px"></div>
       <details style="margin-top:10px"><summary style="cursor:pointer;font-size:12.5px;color:var(--ink-2)">提交日志 / 单文件回滚</summary>
         <div id="sy-log" style="margin-top:8px;font-size:12px;max-height:200px;overflow:auto"></div>
         <div style="display:flex;gap:6px;margin-top:8px">
@@ -1072,11 +1243,12 @@ async function viewSettings() {
 
   $("#set-save").onclick = async () => {
     const body = {};
+    const LIST_FIELDS = new Set(["arxiv_categories", "radar_sources", "radar_ignore_globs"]);
     $$("#view [data-set]").forEach((el) => {
       const k = el.dataset.set;
       if (el.type === "checkbox") body[k] = el.checked;
       else if (el.dataset.type === "number") body[k] = Number(el.value);
-      else if (k === "arxiv_categories") body[k] = el.value.split(",").map((x) => x.trim()).filter(Boolean);
+      else if (LIST_FIELDS.has(k)) body[k] = el.value.split(",").map((x) => x.trim()).filter(Boolean);
       else body[k] = el.value;
     });
     try { const r = await api("/api/admin/settings", { method: "PUT", body }); toast(`已保存 ${r.changed.length} 项`); }
@@ -1122,6 +1294,22 @@ async function viewSettings() {
     $("#sy-log").innerHTML = log.map((l) =>
       `<div style="border-bottom:1px solid var(--line);padding:4px 0"><span class="mono" style="color:var(--ink-3)">${esc(l.hash?.slice(0, 8))}</span> ${esc(l.subject)}</div>`
     ).join("") || '<div style="color:var(--ink-3)">无提交记录</div>';
+  })();
+  (async () => {
+    try {
+      const st = await api("/api/admin/sync/syncthing");
+      const stEl = $("#sy-st");
+      if (!stEl) return;
+      stEl.innerHTML = `<div>托管 Syncthing：${st.installed ? (st.running ? '<span style="color:var(--acc-dk)">运行中</span>' : "已安装未运行") : "未安装"}
+        ${st.installed ? `　<a href="${esc(st.webui)}" target="_blank" rel="noopener">WebUI</a>` : ""}
+        ${st.installed && !st.running ? `<button class="btn mini" id="sy-st-start" style="margin-left:8px">启动</button>` : ""}
+      </div>
+      <div style="color:var(--ink-3);font-size:11.5px;margin-top:4px">${esc(st.hint)}</div>`;
+      $("#sy-st-start")?.addEventListener("click", async () => {
+        try { await api("/api/admin/sync/syncthing/start", { method: "POST" }); toast("已拉起 Syncthing"); route(); }
+        catch (e) { toast(e.message, true); }
+      });
+    } catch {}
   })();
 }
 

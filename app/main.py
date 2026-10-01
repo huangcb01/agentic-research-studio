@@ -72,7 +72,8 @@ def create_app() -> FastAPI:
             "is_primary": settings.is_primary,
         }
 
-    from app.api import admin, categories, digest, export, jobs, notes, qa, sources
+    from app.api import admin, categories, digest, export, jobs, lint, notes, qa, research, sources
+    from app.api import compile as compile_api
 
     app.include_router(sources.router, prefix="/api/sources", tags=["sources"])
     app.include_router(notes.router, prefix="/api/notes", tags=["notes"])
@@ -82,6 +83,9 @@ def create_app() -> FastAPI:
     app.include_router(export.router, prefix="/api/export", tags=["export"])
     app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])
     app.include_router(admin.router, prefix="/api/admin", tags=["admin"])
+    app.include_router(lint.router, prefix="/api/lint", tags=["lint"])
+    app.include_router(research.router, prefix="/api/research", tags=["research"])
+    app.include_router(compile_api.router, prefix="/api/compile", tags=["compile"])
 
     web_dir = Path(__file__).resolve().parent.parent / "web"
     if web_dir.exists():

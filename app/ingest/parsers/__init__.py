@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import mdtext, pdf, pptx
+from . import audio, mdtext, pdf, pptx
 from .base import ParseResult, Segment  # noqa: F401
 
 _EXT = {
@@ -13,10 +13,19 @@ _EXT = {
     ".markdown": "text",
     ".txt": "text",
     ".mdown": "text",
+    ".mp3": "audio",
+    ".wav": "audio",
+    ".m4a": "audio",
+    ".flac": "audio",
+    ".ogg": "audio",
+    ".opus": "audio",
+    ".webm": "audio",
 }
 
 
 def detect_type(filename: str, source_type: str = "") -> str:
+    if audio.is_audio(filename):
+        return "audio"
     if source_type in {"pdf", "pptx", "text", "slides", "paper"}:
         # 显式类型优先，但按扩展名兜底到具体解析器
         pass
@@ -36,4 +45,6 @@ def parse(data: bytes, filename: str, source_type: str = "") -> ParseResult:
         return pdf.parse_pdf(data)
     if t == "pptx":
         return pptx.parse_pptx(data)
+    if t == "audio":
+        return audio.parse_audio(data, filename)
     return mdtext.parse_text(data, filename)

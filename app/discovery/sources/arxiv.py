@@ -44,6 +44,18 @@ def fetch(categories: list[str], limit: int = 40) -> list[dict]:
     return parse_atom(r.text)
 
 
+def search(query: str, limit: int = 10) -> list[dict]:
+    """按关键词检索 arXiv（Deep Research 的检索腿）。"""
+    q = f'all:"{query}"'
+    url = (
+        "http://export.arxiv.org/api/query?"
+        f"search_query={quote(q)}&sortBy=relevance&max_results={limit}"
+    )
+    r = httpx.get(url, timeout=60, follow_redirects=True)
+    r.raise_for_status()
+    return parse_atom(r.text)
+
+
 def version_info(arxiv_id: str) -> dict:
     """取某论文最新版本号（P2 版本跟踪）。尽力而为，失败返回 {}。"""
     try:

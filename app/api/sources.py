@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 import httpx
@@ -24,7 +25,10 @@ async def upload(file: UploadFile = File(...), source_type: str = Form(""), exte
     data = await file.read()
     if not data:
         raise HTTPException(400, "empty file")
-    res = pipeline.prepare(data, file.filename or "upload.bin", source_type, external_id)
+    try:
+        res = pipeline.prepare(data, file.filename or "upload.bin", source_type, external_id)
+    except Exception as e:
+        raise HTTPException(400, f"解析失败: {e}") from e
     if "duplicate_of" in res:
         return res
     job_id = _submit(res["source_id"], res["parsed"])
@@ -78,6 +82,10 @@ def add_arxiv(body: dict):
     res = pipeline.prepare(pdf.content, f"{aid}.pdf", "paper", external_id=aid, url=f"https://arxiv.org/abs/{aid}")
     if title:
         db.x("UPDATE sources SET title=?, authors=? WHERE id=?", (title, authors, res.get("source_id") or res["duplicate_of"]))
+    if "duplicate_of" not in res:
+        from app.discovery import versiontrack
+
+        versiontrack.ensure_version_meta(res["source_id"], aid)
     if "duplicate_of" in res:
         return res
     job_id = _submit(res["source_id"], res["parsed"])
@@ -163,6 +171,78 @@ def merge(source_id: str, body: dict):
     db.x("DELETE FROM sources WHERE id=?", (src["id"],))
     db.record_event("user", "merge-sources", dst["id"], {"merged": src["id"], "segments": n})
     return {"merged_into": dst["id"], "reindexed": n}
+
+
+@router.post("/translate")
+def translate(body: dict):
+    """划词翻译：术语 → 中文（glossary 缓存保证全库译法一致）。"""
+    from app.agents.prompts import TRANSLATE_SYS
+    from app.core import llm
+
+    text = (body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "text required")
+    norm = re.sub(r"\s+", " ", text)
+    hit = db.one("SELECT translation FROM glossary WHERE term=? AND lang='zh'", (norm,))
+    if hit and hit["translation"]:
+        return {"zh": hit["translation"], "cached": True}
+    user = json.dumps(
+        {"term": text, "instruction": "翻译成准确中文（附原词），只输出 JSON {\"translation\": \"中文（原词）\"}"},
+        ensure_ascii=False,
+    )
+    res = llm.get_strong().chat(
+        [{"role": "system", "content": TRANSLATE_SYS}, {"role": "user", "content": user}], temperature=0.1
+    )
+    zh = ""
+    try:
+        zh = (json.loads(res.content or "{}").get("translation") or "").strip()
+    except json.JSONDecodeError:
+        zh = (res.content or "").strip()
+    if not zh:
+        zh = text
+    db.x(
+        "INSERT OR REPLACE INTO glossary(id, term, translation, lang, ts) VALUES (?,?,?,?,?)",
+        (util.new_id("gl_"), norm, zh, "zh", util.utcnow()),
+    )
+    db.record_event("user", "translate", norm, {"zh": zh[:60]})
+    return {"zh": zh, "cached": False}
+
+
+@router.get("/{source_id}/highlights")
+def list_highlights(source_id: str):
+    if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
+        raise HTTPException(404, "source not found")
+    rows = db.q("SELECT * FROM pdf_highlights WHERE source_id=? ORDER BY page, ts", (source_id,))
+    return {"highlights": rows}
+
+
+@router.post("/{source_id}/highlights")
+def add_highlight(source_id: str, body: dict):
+    """片段级划词高亮（可挂到一条笔记 note_id，作为人工锚点）。"""
+    if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
+        raise HTTPException(404, "source not found")
+    try:
+        seq = int(body.get("seq", -1))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "seq required") from None
+    seg = db.one("SELECT * FROM segments WHERE source_id=? AND seq=?", (source_id, seq))
+    if not seg:
+        raise HTTPException(404, "segment not found")
+    # 幂等切换：已高亮则取消，否则新增
+    existing = db.one("SELECT id FROM pdf_highlights WHERE source_id=? AND seq=?", (source_id, seq))
+    if existing:
+        db.x("DELETE FROM pdf_highlights WHERE id=?", (existing["id"],))
+        db.record_event("user", "highlight-removed", source_id, {"seq": seq})
+        return {"id": "", "highlighted": False}
+    loc = util.jloads(seg["locator"], {})
+    hid = util.new_id("hl_")
+    db.x(
+        "INSERT INTO pdf_highlights(id, source_id, page, quad, text, note_id, seq, ts) VALUES (?,?,?,?,?,?,?,?)",
+        (hid, source_id, int(loc.get("page", 0) or 0), "[]",
+         (body.get("text") or seg["text"] or "")[:500], body.get("note_id", ""), seq, util.utcnow()),
+    )
+    db.record_event("user", "highlight", source_id, {"seq": seq, "note_id": body.get("note_id", "")})
+    return {"id": hid, "highlighted": True}
 
 
 @router.delete("/{source_id}")

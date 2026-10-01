@@ -10,10 +10,12 @@ from __future__ import annotations
 import json
 import re
 
-from app.agents.prompts import QA_AGENT_SYS
+from app.agents.prompts import GLOBAL_QA_SYS, QA_AGENT_SYS
 from app.agents.runtime import run
-from app.core import db
+from app.core import db, llm
 from app.qa import retrieval
+
+ANCHOR_RE = re.compile(r"\[\[@src:([A-Za-z0-9_\-]+)#(\d+)\]\]")
 
 TOOLS = [
     {"type": "function", "function": {
@@ -94,5 +96,57 @@ def ask(question: str, scope: dict | None = None, max_turns: int = 8, on_event=N
 
 
 def global_ask(question: str, on_event=None, max_turns: int = 16) -> dict:
-    """全局问答（P2）：全库检索，map-reduce 由多轮 search 近似实现。"""
-    return ask(question, scope={}, max_turns=max_turns, on_event=on_event)
+    """全局型问答（库级综合）：分类树 map（每类取相关片段）→ reduce（GLOBAL_QA 综合 + 引用硬校验）。"""
+    steps: list[dict] = []
+
+    def emit(ev: dict) -> None:
+        if on_event:
+            on_event(ev)
+
+    pool: dict[str, dict] = {}
+    cats = db.q("SELECT id, name FROM categories ORDER BY name LIMIT 10")
+    for c in cats:
+        scope = {"category_id": c["id"]}
+        allow = retrieval.scope_source_ids(scope)
+        if not allow:
+            continue
+        try:
+            hits = retrieval.search(f"{c['name']} {question}", k=4, scope=scope)
+        except Exception:
+            hits = []
+        for h in hits:
+            h2 = dict(h)
+            h2["category"] = c["name"]
+            pool[h["segment_id"]] = h2
+        steps.append({"name": "map:category", "args": {"category": c["name"], "hits": len(hits)}})
+        emit({"type": "tool_call", "turn": 0, "name": "map:category", "args": {"category": c["name"]}})
+        emit({"type": "tool_result", "name": "map:category"})
+    if not pool:
+        # 无分类树（或分类下无内容）→ 全库检索兜底
+        try:
+            for h in retrieval.search(question, k=12, scope=None):
+                pool[h["segment_id"]] = h
+        except Exception:
+            pass
+        steps.append({"name": "map:all", "args": {"hits": len(pool)}})
+        emit({"type": "tool_call", "turn": 0, "name": "map:all", "args": {}})
+        emit({"type": "tool_result", "name": "map:all"})
+
+    body = "\n".join(
+        f"[{s.get('category', '全库')}] {s['source_id']}#{s.get('seq', '?')} {s['text'][:300]}"
+        for s in list(pool.values())[:30]
+    )
+    user = f"QUESTION: {question}\nSEGMENTS_BY_CATEGORY:\n{body or '（库内无相关内容）'}"
+    res = llm.get_strong().chat(
+        [{"role": "system", "content": GLOBAL_QA_SYS}, {"role": "user", "content": user}], temperature=0.2
+    )
+    answer = (res.content or "").strip() or "（库内未找到充分依据）"
+    emit({"type": "answer", "content": answer})
+
+    cits = []
+    for sid, seq in set(ANCHOR_RE.findall(answer)):
+        row = db.one("SELECT id, text FROM segments WHERE source_id=? AND seq=?", (sid, int(seq)))
+        if row:
+            cits.append({"segment_id": row["id"], "source_id": sid, "quote": row["text"][:120], "verified": True})
+    steps.append({"name": "reduce", "args": {"segments": len(pool), "citations": len(cits)}})
+    return {"answer": answer, "citations": cits, "steps": steps, "truncated": False}

@@ -1,7 +1,7 @@
 # Agentic Knowledge Base — 功能规划与实现方案
 
 **版本**：v1.0 定稿（2026-10-02）
-**状态**：M0 骨架已落地（uv 项目 + FastAPI 骨架），里程碑见第 6 节。
+**状态**：M0–M5（MVP）+ P1 + P2 全部落地（48 测试全绿，ruff 干净）；里程碑与实现状态见第 6 节。
 
 ---
 
@@ -44,25 +44,25 @@
 | 同步 | `notes/` git 化（保存自动 commit，`.git` 一并经 Syncthing 同步）；变更自动 pull/rebase；**agent 冲突三方语义合并**（user 段优先、auto 段语义融合、附合并说明）+ 审查面板 + 一键回滚；`rebuild-index`（从文件全量重建 DB/向量）；一主一从配置 |
 | 其他 | 设置页（arXiv 类别/模型端点/Digest 大小/主从/认证）；备份导出（zip）；README 与部署文档；绑定非本机地址时强制认证 |
 
-### P1（MVP 之后，按顺序）
+### P1（MVP 之后，按顺序）——已全部落地 ✅
 
-1. **MCP Server**（只读工具先行：search / read_note / read_segment / get_bibtex / list_categories；写操作二期）——让外部 agent（OpenCode/Claude 等）直接查询知识库
-2. **Deep Research 按需模式**（`research_agent`：分解子问题 → 迭代 arXiv/S2/web 检索 → 去重入库 → 读全文 → 带引用综合成报告笔记；引用验证；进度流式可见）
-3. **每周回顾报告**（双重角色：机制上汇总一周反馈更新长期兴趣窗口 + 漂移检测，喂给下周雷达；产出上给用户可读的周报——读了什么、新增/修改笔记、矛盾/重复发现、画像漂移方向）
-4. **Knowledge Compilation 视图**（对一个分类自动生成 Wiki 页/思维导图/时间线，只读派生物，可重新生成）
-5. **问答思考深度档位**（快速 = 少轮数 / 深答 = 多跳分解，即 agent 轮数与预算的开关）
-6. **知识库体检 lint**（死链/孤儿笔记/空章节/索引过期 + **claim 级矛盾检测**（新旧笔记结论冲突 → 标"待核实"）+ **重复扫描**（含同一论文不同版本/副本））
-7. **录音入库**（faster-whisper 本地转写，时间戳保留，转写先人工过目）
-8. **PPT 图表 VLM 理解**（幻灯片截图过 VLM 生成图注并入 segment）
+1. ✅ **MCP Server**（只读工具：kb_search / kb_read_note / kb_read_segment / kb_get_bibtex / kb_list_categories；stdio JSON-RPC 2.0，`python -m app.mcp`）——让外部 agent（OpenCode/Claude 等）直接查询知识库
+2. ✅ **Deep Research 按需模式**（`research_agent`：分解子问题 → 本地库检索 + arXiv/S2 检索 → 去重入库 → 综合成带引用报告 → 锚点引用核验 → 研究笔记 type=research；后台 job，进度可查）
+3. ✅ **每周回顾报告**（`weekly_agent`：汇总一周新增/反馈 + 画像漂移，产出周报笔记 type=report；同周幂等）
+4. ✅ **Knowledge Compilation 视图**（对一个分类生成 Wiki 页，只读派生物存 `compilations` 表，rev+1 可重新生成）
+5. ✅ **问答思考深度档位**（快速 4 轮 / 深答 12 轮，前端「深度」开关）
+6. ✅ **知识库体检 lint**（死链/孤儿笔记/空章节/索引缺失 + LLM 矛盾/重复检测；指纹去重，消失即修复；定时 + 手动 + 前端体检页）
+7. ✅ **录音入库**（faster-whisper 本地转写，`--extra local`；未安装时上传友好报错）
+8. ✅ **PPT 图表 VLM 理解**（幻灯片截图过 VLM 生成图注并入 segment，最多 6 张，未配置 VLM 时静默跳过）
 
-### P2
+### P2——已全部落地 ✅
 
-1. PDF 阅读器 + 划词高亮（高亮挂成笔记锚点）+ **划词翻译**（术语翻译缓存，全库译法一致）
-2. 雷达多源扩展（OpenReview / bioRxiv 等，配置化）+ 忽略规则（主题/作者 glob）
-3. arXiv 版本跟踪（已入库论文出 v2 → 提醒 + agent 生成变更 diff 摘要 + 可选更新笔记）
-4. 全局型问答（库级综合："我库里关于 X 的脉络"，用分类树做 map-reduce 层级）
-5. 托管 Syncthing 实例启动器（可选，"应用内一键同步"体验；解冲突代码路径不变）
-6. 飞书/邮件推送扩展点落地
+1. ✅ PDF 阅读器 + 划词高亮（片段级高亮 `pdf_highlights`，可挂笔记 note_id 作人工锚点，来源页逐段操作）+ **划词翻译**（`/api/sources/translate`，glossary 术语缓存保证全库译法一致）
+2. ✅ 雷达多源扩展（OpenReview / bioRxiv，`radar_sources` 配置化，单源失败不阻塞）+ 忽略规则（`radar_ignore_globs`，glob 匹配标题/作者）
+3. ✅ arXiv 版本跟踪（`versiontrack` 定时 + 入库时记录版本；新版 → 推荐流提醒 + agent 变更 diff 摘要 + 雷达页「版本更新」面板）
+4. ✅ 全局型问答（`/api/qa/global`：分类树 map-reduce 库级综合 + 引用硬校验；前端「全局综合」模式）
+5. ✅ 托管 Syncthing 实例启动器（`/api/admin/sync/syncthing` 探活 + 一键拉起；解冲突代码路径不变，未安装时给手动指引）
+6. ✅ 飞书/邮件推送扩展点落地（`app/push`：飞书 webhook + SMTP，未配置时 no-op 并记事件日志；日报尾部推送）
 
 ## 3. 架构
 
@@ -267,9 +267,9 @@ agentic-knowledge-base/
 
 **验收**：双机并发编辑 → 无数据丢失、冲突自动合并且可回滚；杀掉一台重启另一台 → rebuild-index 后问答结果一致；全库 .bib 100% 可解析。
 
-### P1 / P2
+### P1 / P2（已全部完成 ✅，2026-10-02）
 
-按第 2 节顺序实施；每项开工前在 `docs/` 下补一页设计说明（复用本文件结构）。
+按第 2 节顺序一次性实施并合入。后端模块：`app/mcp.py`（MCP stdio）、`app/agents/{research,report,compile,lint}.py`、`app/discovery/{versiontrack,sources/{openreview,biorxiv}}`、`app/ingest/parsers/audio.py`、`app/push/`、`app/qa/agent.py`（global_ask）、`app/api/{lint,research,compile}.py` + translate/highlights/global 端点。前端：体检/深度研究视图、分类编译、全局问答、高亮/翻译、版本更新面板、Syncthing 状态。迁移 v4（lint_issues/compilations/research_runs）+ v5（highlights.note_id/seq）。测试 `tests/test_p1p2.py` 18 例，全离线（mock LLM + hash 嵌入 + monkeypatch 网络）。
 
 ## 7. 全局验收指标
 
@@ -294,5 +294,6 @@ agentic-knowledge-base/
 
 ## 10. 变更记录
 
+- **v1.1（2026-10-02）MVP + P1 + P2 全部落地**：M0–M5（入库/笔记/分类/问答/雷达/BibTeX/双机同步/前端 SPA）之上完成 P1（MCP、Deep Research、周报、编译视图、深度档位、lint 体检、音频入库、PPT VLM 图注）与 P2（高亮+划词翻译、雷达多源+忽略规则、arXiv 版本跟踪、全局问答、Syncthing 启动器、飞书/邮件推送）。新增迁移 v4/v5；前端新增体检/深度研究视图、分类编译、全局问答、高亮/翻译、版本更新面板；`tests/test_p1p2.py` 18 例全离线通过，共 48 例全绿。
 - **v1.0（2026-10-02）定稿**：确认新建 local-first Web 应用、混合模型、应用内推送起步；新增 BibTeX 导出；确认外部 Syncthing + notes git + agent 冲突合并；Windows/Linux 双平台；功能清单增删（+segment 纠错、+MCP、+Deep Research 自研、+重复合并 M1、+矛盾检测入 lint、+PDF 划词翻译、+周回顾、+多源雷达、+版本跟踪；−文件夹监听、−播客）；**检索工具化（D7）**；**Deep Research 框架内重实现（D8）**。
 - 调研依据（2026-10 时点）：Khoj 37.5k★/AGPL、Open Notebook ~27k★/MIT、RAGFlow 40k+★/Apache-2.0（2026-08 Knowledge Compilation）、QAnything 14.2k★/AGPL、PaperQA2 9.3k★/Apache-2.0、PaperFlow 168★/MIT（2026-05）、zotero-arxiv-daily 6k★/AGPL、claude-obsidian 15.3k★/MIT。结论：无单一项目覆盖全部四条要求，故新建。

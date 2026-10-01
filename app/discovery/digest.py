@@ -8,7 +8,7 @@ from app.agents.prompts import TLDR_SYS, WHY_YOU_SYS
 from app.config import settings
 from app.core import db, llm, tasks, util
 from app.discovery import profile
-from app.discovery.sources import arxiv
+from app.discovery.sources import fetch_all
 
 
 def _tokens(t: str) -> list[str]:
@@ -71,7 +71,7 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
     if papers is None:
         prog(0.2, "抓取 arXiv")
         try:
-            papers = arxiv.fetch(settings.arxiv_categories, settings.arxiv_daily_limit)
+            papers = fetch_all(settings.arxiv_categories, settings.arxiv_daily_limit)
         except Exception as e:
             db.x("INSERT INTO digest_runs(id, ts, count, profile_version, log) VALUES (?,?,?,?,?)",
                  (util.new_id("run_"), util.utcnow(), 0, prof["version"], f"fetch failed: {e}"))
@@ -93,6 +93,15 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
         )
     db.x("INSERT INTO digest_runs(id, ts, count, profile_version, log) VALUES (?,?,?,?,?)",
          (run_id, util.utcnow(), len(top), prof["version"], ""))
+    prog(0.95, "推送")
+    if top:
+        try:
+            from app import push
+
+            body = "\n".join(f"- {p['title']}（{p.get('score', 0)}）" for p in top[:8])
+            push.send(f"每日雷达 {len(top)} 篇", body)
+        except Exception:
+            pass
     prog(1.0, "完成")
     return {"run_id": run_id, "count": len(top), "profile_version": prof["version"]}
 

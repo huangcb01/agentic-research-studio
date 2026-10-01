@@ -34,6 +34,16 @@ def create(body: dict):
     return {"id": cid}
 
 
+@router.post("/items/move")
+def move_item(body: dict):
+    kind, iid = body.get("item_kind"), body.get("item_id")
+    if not kind or not iid or body.get("to_cat") in (None, ""):
+        raise HTTPException(400, "item_kind/item_id/to_cat required")
+    classify.move_item(kind, iid, body.get("from_cat", ""), body["to_cat"])
+    db.record_event("user", "item-moved", iid, {"kind": kind, "to": body["to_cat"]})
+    return {"ok": True}
+
+
 @router.post("/{cid}/rename")
 def rename(cid: str, body: dict):
     name = (body.get("name") or "").strip()
@@ -78,16 +88,6 @@ def items(cid: str):
         (cid,),
     )
     return {"items": rows}
-
-
-@router.post("/items/move")
-def move_item(body: dict):
-    kind, iid = body.get("item_kind"), body.get("item_id")
-    if not kind or not iid or body.get("to_cat") in (None, ""):
-        raise HTTPException(400, "item_kind/item_id/to_cat required")
-    classify.move_item(kind, iid, body.get("from_cat", ""), body["to_cat"])
-    db.record_event("user", "item-moved", iid, {"kind": kind, "to": body["to_cat"]})
-    return {"ok": True}
 
 
 @router.post("/recluster")

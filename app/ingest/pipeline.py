@@ -18,6 +18,10 @@ from app.notes import generator, service
 def _detect_stype(filename: str, source_type: str) -> str:
     if source_type:
         return source_type
+    from app.ingest.parsers import audio as _audio
+
+    if _audio.is_audio(filename):
+        return "audio"
     f = filename.lower()
     if f.endswith((".ppt", ".pptx")):
         return "slides"

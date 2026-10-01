@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     arxiv_categories: list[str] = ["cs.CL", "cs.LG", "cs.AI", "cs.IR"]
     digest_size: int = 8
     arxiv_daily_limit: int = 40
+    # 雷达多源（P2）：arxiv / openreview / biorxiv
+    radar_sources: list[str] = ["arxiv"]
+    # 忽略规则（glob，匹配标题或作者）
+    radar_ignore_globs: list[str] = []
     radar_cron: str = "0 8 * * *"
     weekly_cron: str = "0 9 * * 1"
     lint_cron: str = "0 4 * * *"

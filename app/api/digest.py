@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
-from app.core import tasks
+from app.core import db, tasks, util
 from app.discovery import digest, profile
 
 router = APIRouter()
@@ -18,6 +18,25 @@ def latest(limit: int = 20):
 @router.get("/history")
 def history(limit: int = 30):
     return {"items": digest.history(limit)}
+
+
+@router.get("/updates")
+def version_updates(limit: int = 20):
+    """arXiv 版本更新提醒（versiontrack 产出）。"""
+    rows = db.q(
+        """SELECT r.id, r.reasons, r.score, r.ts, p.title, p.external_id, s.id AS source_id
+           FROM recommendations r
+           LEFT JOIN papers p ON p.id = r.paper_id
+           LEFT JOIN sources s ON s.external_id = p.external_id
+           WHERE r.run_id='version-check' ORDER BY r.ts DESC LIMIT ?""",
+        (limit,),
+    )
+    items = []
+    for r in rows:
+        reasons = util.jloads(r["reasons"], {})
+        items.append({"id": r["id"], "ts": r["ts"], "title": r.get("title") or "", "source_id": r.get("source_id") or "",
+                      "tldr": reasons.get("tldr", ""), "why_you": reasons.get("why_you", "")})
+    return {"updates": items}
 
 
 @router.post("/run")

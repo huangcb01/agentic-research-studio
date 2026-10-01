@@ -207,6 +207,14 @@ class VectorStore:
             return list(self.db.list_tables())
         return list(self.db.table_names())
 
+    def has_table(self, name: str) -> bool:
+        return name in self._tables()
+
+    def table_ids(self, name: str) -> set[str]:
+        if name not in self._tables():
+            return set()
+        return {r["id"] for r in self.db.open_table(name).to_list()}
+
     def _table(self, name: str):
         if name in self._tables():
             return self.db.open_table(name)

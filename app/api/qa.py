@@ -85,3 +85,50 @@ async def _stream(sid: str, question: str, scope: dict, max_turns: int):
             break
         yield ev
     await fut
+
+
+@router.post("/global")
+def ask_global(body: dict):
+    """全局型问答：分类树 map-reduce 的库级综合（不进范围约束）。"""
+    question = (body.get("question") or "").strip()
+    if not question:
+        raise HTTPException(400, "question required")
+    sid = util.new_id("q_")
+    db.x("INSERT INTO qa_sessions(id, title, created_at) VALUES (?,?,?)", (sid, "全局：" + question[:32], util.utcnow()))
+    db.x(
+        "INSERT INTO qa_messages(id,session_id,role,scope,content,citations,steps,ts) VALUES (?,?,?,?,?,?,?,?)",
+        (util.new_id("m_"), sid, "user", "{}", question, "[]", "[]", util.utcnow()),
+    )
+    return EventSourceResponse(_stream_global(sid, question))
+
+
+async def _stream_global(sid: str, question: str):
+    loop = asyncio.get_running_loop()
+    q: asyncio.Queue = asyncio.Queue()
+
+    def on_event(ev: dict) -> None:
+        loop.call_soon_threadsafe(q.put_nowait, {"event": "step", "data": util.dumps(ev)})
+
+    def worker() -> None:
+        try:
+            result = agent.global_ask(question, on_event=on_event)
+            db.x(
+                "INSERT INTO qa_messages(id,session_id,role,scope,content,citations,steps,ts) VALUES (?,?,?,?,?,?,?,?)",
+                (util.new_id("m_"), sid, "assistant", '{"global": true}', result.get("answer", ""),
+                 util.dumps(result.get("citations", [])), util.dumps(result.get("steps", [])), util.utcnow()),
+            )
+            done = {"answer": result.get("answer", ""), "citations": result.get("citations", []),
+                    "truncated": result.get("truncated", False)}
+            loop.call_soon_threadsafe(q.put_nowait, {"event": "done", "data": util.dumps(done)})
+        except Exception as e:
+            loop.call_soon_threadsafe(q.put_nowait, {"event": "error", "data": str(e)})
+        finally:
+            loop.call_soon_threadsafe(q.put_nowait, None)
+
+    fut = loop.run_in_executor(None, worker)
+    while True:
+        ev = await q.get()
+        if ev is None:
+            break
+        yield ev
+    await fut

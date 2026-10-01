@@ -16,6 +16,7 @@ _MASKED = {"llm_strong_api_key", "llm_cheap_api_key", "vision_api_key", "smtp_pa
 _EDITABLE = {
     "arxiv_categories", "digest_size", "arxiv_daily_limit", "embed_mode", "embed_model",
     "radar_cron", "weekly_cron", "lint_cron", "s2_api_key", "is_primary",
+    "radar_sources", "radar_ignore_globs", "push_feishu_webhook",
 }
 _OVERRIDE_PATH = None
 
@@ -100,6 +101,48 @@ def sync_revert(body: dict):
     if not rel:
         raise HTTPException(400, "rel required")
     return {"ok": gitnotes.revert_file(rel, int(body.get("commits", 1)))}
+
+
+@router.get("/sync/syncthing")
+def syncthing_status():
+    """托管 Syncthing 实例状态（P2 一键同步体验的探活部分）。"""
+    import shutil
+    import subprocess
+
+    exe = shutil.which("syncthing")
+    running = False
+    if exe:
+        try:
+            r = subprocess.run(["pgrep", "-f", "syncthing serve"], capture_output=True, timeout=5)
+            running = r.returncode == 0
+        except Exception:
+            pass
+    return {
+        "installed": bool(exe),
+        "running": running,
+        "webui": "http://127.0.0.1:8384",
+        "hint": (
+            "未安装 syncthing 二进制。手动同步：在两端机器用 Syncthing 同步 data/notes 目录（应用内解冲突逻辑不变）。"
+            if not exe
+            else "可点「启动」在本机拉起 syncthing serve（WebUI 8384）。"
+        ),
+    }
+
+
+@router.post("/sync/syncthing/start")
+def syncthing_start():
+    import shutil
+    import subprocess
+
+    exe = shutil.which("syncthing")
+    if not exe:
+        raise HTTPException(400, "syncthing binary not found in PATH")
+    try:
+        subprocess.Popen([exe, "serve", "--no-browser"], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        raise HTTPException(500, f"start failed: {e}") from e
+    return {"ok": True, "webui": "http://127.0.0.1:8384"}
 
 
 @router.get("/events")
