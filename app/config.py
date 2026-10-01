@@ -35,10 +35,39 @@ class Settings(BaseSettings):
     bind_host: str = "127.0.0.1"
     # 绑定非 127.0.0.1 时必须开启认证（应用会拒绝裸奔启动）
     auth_enabled: bool = False
+    auth_password: str = ""
+    # 同步数据目录（外部 Syncthing 同步这个目录，含 notes/ 与 .git）
+    sync_notes_dir: str = "notes"
 
-    # --- 每日雷达 ---
+    # --- 每日雷达 / 调度 ---
     arxiv_categories: list[str] = ["cs.CL", "cs.LG", "cs.AI", "cs.IR"]
     digest_size: int = 8
+    arxiv_daily_limit: int = 40
+    radar_cron: str = "0 8 * * *"
+    weekly_cron: str = "0 9 * * 1"
+    lint_cron: str = "0 4 * * *"
+    version_check_cron: str = "30 6 * * *"
+    s2_api_key: str = ""
+
+    # --- 深度研究 ---
+    research_max_rounds: int = 4
+    research_subq: int = 5
+
+    # --- PPT 图理解（VLM，OpenAI 兼容，可选）---
+    vision_base_url: str = ""
+    vision_api_key: str = ""
+    vision_model: str = ""
+
+    # --- 音频转写（faster-whisper，可选）---
+    whisper_model: str = "base"
+
+    # --- 推送通道（P2，默认关闭）---
+    push_feishu_webhook: str = ""
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_to: str = ""
 
 
 settings = Settings()

@@ -1,0 +1,50 @@
+"""In-process background job queue (ThreadPoolExecutor) with DB-backed state."""
+
+from __future__ import annotations
+
+import logging
+import traceback
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+from app.core import db
+
+log = logging.getLogger("kb.tasks")
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kbjob")
+
+
+def submit(kind: str, fn, *args, agent: str = "", **kwargs) -> str:
+    job_id = uuid.uuid4().hex[:12]
+    db.x(
+        "INSERT INTO jobs(id, kind, agent, status, progress, log, created_at) VALUES (?,?,?,?,0,'',?)",
+        (job_id, kind, agent, "queued", db.utcnow()),
+    )
+    _pool.submit(_run, job_id, fn, args, kwargs)
+    return job_id
+
+
+def _run(job_id: str, fn, args: tuple, kwargs: dict) -> None:
+    db.x("UPDATE jobs SET status='running' WHERE id=?", (job_id,))
+    try:
+        fn(job_id, *args, **kwargs)
+        db.x("UPDATE jobs SET status='done', progress=1, finished_at=? WHERE id=?", (db.utcnow(), job_id))
+    except Exception as e:
+        log.exception("job %s failed", job_id)
+        db.x(
+            "UPDATE jobs SET status='failed', log=?, finished_at=? WHERE id=?",
+            (f"{e}\n{traceback.format_exc(limit=5)}", db.utcnow(), job_id),
+        )
+
+
+def set_progress(job_id: str, progress: float, log_line: str = "") -> None:
+    if log_line:
+        db.x("UPDATE jobs SET log=log || ? WHERE id=?", (f"\n{log_line}", job_id))
+    db.x("UPDATE jobs SET progress=? WHERE id=?", (progress, job_id))
+
+
+def get_job(job_id: str) -> dict | None:
+    return db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
+
+
+def list_jobs(limit: int = 30) -> list[dict]:
+    return db.q("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))

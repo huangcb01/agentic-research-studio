@@ -1,0 +1,272 @@
+"""Embedding / reranking / vector store.
+
+Embedder 三档：ollama（bge-m3）| openai 兼容 | hash（确定性测试/降级）。
+Reranker：CrossEncoder（若装了 sentence-transformers）否则 lexical 兜底。
+VectorStore：LanceDB（嵌入式）。
+任何嵌入失败都会降级到 HashEmbedder，保证应用永远可用（日志告警）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import math
+import re
+from pathlib import Path
+
+import lancedb
+
+from app.config import settings
+
+log = logging.getLogger("kb.vectors")
+
+
+# ---------------- Embedder ----------------
+
+def _normalize(vec: list[float]) -> list[float]:
+    n = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [v / n for v in vec]
+
+
+class Embedder:
+    """嵌入接口：文本 → 归一化向量。"""
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        raise NotImplementedError
+
+
+class HashEmbedder(Embedder):
+    """确定性 bag-of-tokens hash 嵌入（测试/降级用，非语义）。"""
+
+    dim = 512
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        out = []
+        for t in texts:
+            v = [0.0] * self.dim
+            for tok in re.findall(r"[a-zA-Z0-9_]+|[\u4e00-\u9fff]", (t or "").lower()):
+                h = int(hashlib.sha256(tok.encode()).hexdigest(), 16) % self.dim
+                v[h] += 1.0
+            out.append(_normalize(v))
+        return out
+
+
+class OllamaEmbedder(Embedder):
+    def __init__(self, base_url: str, model: str):
+        import httpx
+
+        self._h = httpx.Client(timeout=120)
+        self.base = base_url.rstrip("/")
+        self.model = model
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        r = self._h.post(f"{self.base}/api/embed", json={"model": self.model, "input": texts})
+        r.raise_for_status()
+        return [list(map(float, e)) for e in r.json()["embeddings"]]
+
+
+class OpenAIEmbedder(Embedder):
+    def __init__(self, base_url: str, api_key: str, model: str):
+        import httpx
+
+        self._h = httpx.Client(timeout=120)
+        self.base = base_url.rstrip("/")
+        self.key = api_key
+        self.model = model
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        r = self._h.post(
+            f"{self.base}/embeddings",
+            headers={"Authorization": f"Bearer {self.key}"},
+            json={"model": self.model, "input": texts},
+        )
+        r.raise_for_status()
+        data = r.json()["data"]
+        data.sort(key=lambda d: d["index"])
+        return [d["embedding"] for d in data]
+
+
+_hash_fb = HashEmbedder()
+_primary: Embedder | None = None
+
+
+class _FallbackEmbedder(Embedder):
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        if _primary is not None:
+            try:
+                return _primary.embed(texts)
+            except Exception as e:  # noqa: BLE001
+                log.warning("primary embedder failed (%s); falling back to hash", e)
+        return _hash_fb.embed(texts)
+
+
+def get_embedder() -> _FallbackEmbedder:
+    global _primary
+    if _primary is None:
+        s = settings
+        if s.embed_mode == "openai":
+            _primary = OpenAIEmbedder(s.llm_strong_base_url, s.llm_strong_api_key, s.embed_model)
+        elif s.embed_mode == "hash":
+            _primary = None
+        else:  # ollama (default)
+            _primary = OllamaEmbedder(s.ollama_base_url, s.embed_model)
+    return _FallbackEmbedder()
+
+
+# ---------------- Reranker ----------------
+
+def _tokens(t: str) -> set[str]:
+    return set(re.findall(r"[a-zA-Z0-9_]+|[\u4e00-\u9fff]", (t or "").lower()))
+
+
+class LexicalReranker:
+    def rerank(self, query: str, docs: list[str], top_k: int = 10) -> list[tuple[int, float]]:
+        qt = _tokens(query)
+        scores = []
+        for i, d in enumerate(docs):
+            dt = _tokens(d)
+            if not qt or not dt:
+                scores.append((i, 0.0))
+                continue
+            inter = len(qt & dt)
+            jac = inter / len(qt | dt)
+            cov = inter / len(qt)
+            scores.append((i, jac + cov * 2))
+        scores.sort(key=lambda x: -x[1])
+        return scores[:top_k]
+
+
+class Reranker:
+    """有 CrossEncoder 就用，否则 lexical。"""
+
+    def __init__(self):
+        self._ce = None
+        try:
+            from sentence_transformers import CrossEncoder  # type: ignore
+
+            self._ce = CrossEncoder(settings.reranker_model)
+        except Exception:  # noqa: BLE001
+            self._ce = None
+        self._lex = LexicalReranker()
+
+    def rerank(self, query: str, docs: list[str], top_k: int = 10) -> list[tuple[int, float]]:
+        if self._ce is None or not docs:
+            return self._lex.rerank(query, docs, top_k)
+        try:
+            pairs = [[query, d] for d in docs]
+            s = self._ce.predict(pairs)
+            order = sorted(range(len(docs)), key=lambda i: -float(s[i]))[:top_k]
+            return [(i, float(s[i])) for i in order]
+        except Exception as e:  # noqa: BLE001
+            log.warning("cross-encoder failed (%s); lexical fallback", e)
+            return self._lex.rerank(query, docs, top_k)
+
+
+_reranker: Reranker | None = None
+
+
+def get_reranker() -> Reranker:
+    global _reranker
+    if _reranker is None:
+        _reranker = Reranker()
+    return _reranker
+
+
+# ---------------- VectorStore (LanceDB) ----------------
+
+
+class VectorStore:
+    def __init__(self, data_dir: str | Path):
+        self.path = Path(data_dir) / "cache" / "vectors"
+        self.path.mkdir(parents=True, exist_ok=True)
+        self.db = lancedb.connect(str(self.path))
+
+    def _tables(self) -> list[str]:
+        if hasattr(self.db, "list_tables"):
+            return list(self.db.list_tables())
+        return list(self.db.table_names())
+
+    def _table(self, name: str):
+        if name in self._tables():
+            return self.db.open_table(name)
+        import pyarrow as pa
+
+        schema = pa.schema(
+            [
+                pa.field("id", pa.string()),
+                pa.field("vector", pa.list_(pa.float32(), 512)),
+                pa.field("source_id", pa.string()),
+                pa.field("seq", pa.int64()),
+            ]
+        )
+        return self.db.create_table(name, schema=schema, exist_ok=True)
+
+    def upsert_segments(self, rows: list[dict]) -> None:
+        """rows: [{id, vector, source_id, seq}]"""
+        if not rows:
+            return
+        import pyarrow as pa
+
+        t = self._table("segments")
+        data = pa.Table.from_pylist(rows)
+        t.add(data)  # 幂等性由调用方先 delete 保证
+
+    def delete_segments(self, ids: list[str]) -> None:
+        if not ids:
+            return
+        t = self._table("segments")
+        t.delete(f"id IN ({','.join(repr(i) for i in ids)})")
+
+    def search_segments(self, vector: list[float], k: int = 20, source_ids: list[str] | None = None) -> list[dict]:
+        t = self._table("segments")
+        if t.count_rows() == 0:
+            return []
+        n = k * 4
+        res = t.search(vector).limit(n).to_list()
+        if source_ids is not None:
+            allow = set(source_ids)
+            res = [r for r in res if r.get("source_id") in allow]
+        return res[:k]
+
+    def upsert_notes(self, rows: list[dict]) -> None:
+        """rows: [{id, vector, title}]"""
+        if not rows:
+            return
+        import pyarrow as pa
+
+        if "notes" in self._tables():
+            t = self.db.open_table("notes")
+        else:
+            schema = pa.schema(
+                [
+                    pa.field("id", pa.string()),
+                    pa.field("vector", pa.list_(pa.float32(), 512)),
+                    pa.field("title", pa.string()),
+                ]
+            )
+            t = self.db.create_table("notes", schema=schema, exist_ok=True)
+        t.add(pa.Table.from_pylist(rows))
+
+    def delete_notes(self, ids: list[str]) -> None:
+        if not ids:
+            return
+        t = self.db.open_table("notes")
+        t.delete(f"id IN ({','.join(repr(i) for i in ids)})")
+
+    def search_notes(self, vector: list[float], k: int = 10) -> list[dict]:
+        if "notes" not in self._tables():
+            return []
+        t = self.db.open_table("notes")
+        if t.count_rows() == 0:
+            return []
+        return t.search(vector).limit(k).to_list()
+
+
+_store: VectorStore | None = None
+
+
+def get_vector_store() -> VectorStore:
+    global _store
+    if _store is None:
+        _store = VectorStore(settings.data_dir)
+    return _store

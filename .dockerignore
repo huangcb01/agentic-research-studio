@@ -1,0 +1,20 @@
+# 构建上下文裁剪
+.git
+.gitignore
+.venv
+__pycache__
+**/__pycache__
+*.pyc
+data
+.code-review-graph
+docs
+tests
+*.db
+*.db-wal
+*.db-shm
+.env
+.pytest_cache
+.ruff_cache
+.mypy_cache
+Dockerfile
+docker-compose.yml

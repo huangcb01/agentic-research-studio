@@ -1,0 +1,363 @@
+"""SQLite metadata store + schema migrations + FTS5 index.
+
+SQLite 是"可重建缓存"层：事实来源是 data/raw 与 data/notes 下的文件。
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+
+from app.config import settings
+
+log = logging.getLogger("kb.db")
+_local = threading.local()
+
+SCHEMA: list[tuple[int, str]] = [
+    (
+        1,
+        """
+CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+
+CREATE TABLE IF NOT EXISTS sources (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,              -- paper | textbook | slides | transcript | webpage | note
+    title TEXT NOT NULL,
+    authors TEXT DEFAULT '',
+    external_id TEXT DEFAULT '',     -- arxiv id / doi / isbn
+    dedup_key TEXT DEFAULT '',
+    url TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending|parsing|ready|failed
+    meta TEXT DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sources_dedup ON sources(dedup_key);
+
+CREATE TABLE IF NOT EXISTS source_files (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    raw_path TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    ts TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS segments (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'para',   -- para | slide | section | speaker-turn
+    heading_path TEXT DEFAULT '',
+    locator TEXT DEFAULT '{}',           -- {page} | {slide} | {start_ts, end_ts}
+    text TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    embed_id TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_segments_source ON segments(source_id, seq);
+
+CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    md_path TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'note',
+    category_id TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'draft',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS note_sections (
+    id TEXT PRIMARY KEY,
+    note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'auto',   -- auto | user
+    heading TEXT DEFAULT '',
+    body_md TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ok'
+);
+
+CREATE TABLE IF NOT EXISTS anchors (
+    id TEXT PRIMARY KEY,
+    note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    section_id TEXT NOT NULL REFERENCES note_sections(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL,
+    segment_id TEXT NOT NULL,
+    quote TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS note_versions (
+    id TEXT PRIMARY KEY,
+    note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    rev INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    actor TEXT NOT NULL,                 -- ai | user | merge
+    ts TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS categories (
+    id TEXT PRIMARY KEY,
+    parent_id TEXT DEFAULT '',
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    confidence REAL DEFAULT 0.5,
+    user_locked INTEGER NOT NULL DEFAULT 0,
+    ts TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS category_items (
+    category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    item_kind TEXT NOT NULL,             -- source | note
+    item_id TEXT NOT NULL,
+    score REAL DEFAULT 0.5,
+    origin TEXT NOT NULL DEFAULT 'auto', -- auto | user
+    PRIMARY KEY (category_id, item_kind, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS classification_feedback (
+    id TEXT PRIMARY KEY,
+    item_kind TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    from_cat TEXT DEFAULT '',
+    to_cat TEXT DEFAULT '',
+    ts TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS interest_profile (
+    id TEXT PRIMARY KEY,                 -- 'long' | 'short'
+    keywords TEXT DEFAULT '[]',
+    pinned TEXT DEFAULT '[]',
+    vector_path TEXT DEFAULT '',
+    version INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS papers (
+    id TEXT PRIMARY KEY,
+    external_id TEXT NOT NULL UNIQUE,
+    origin TEXT NOT NULL,                -- arxiv | hfpapers | openreview | manual
+    title TEXT NOT NULL,
+    authors TEXT DEFAULT '',
+    abstract TEXT DEFAULT '',
+    url TEXT DEFAULT '',
+    pdf_url TEXT DEFAULT '',
+    venue TEXT DEFAULT '',
+    published TEXT DEFAULT '',
+    meta TEXT DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS recommendations (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+    score REAL DEFAULT 0,
+    reasons TEXT DEFAULT '{}',
+    note_id TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pushed',  -- pushed|read|noted|ignored|blacklisted
+    feedback TEXT DEFAULT '',
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rec_run ON recommendations(run_id);
+
+CREATE TABLE IF NOT EXISTS bibliography (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    external_ref TEXT DEFAULT '',
+    bib_key TEXT DEFAULT '',
+    entry_type TEXT DEFAULT 'misc',
+    fields TEXT DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'auto',   -- auto | verified | manual
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    agent TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued', -- queued|running|done|failed
+    progress REAL NOT NULL DEFAULT 0,
+    log TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    finished_at TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS qa_sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS qa_messages (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES qa_sessions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,                   -- user | assistant
+    scope TEXT DEFAULT '{}',
+    content TEXT NOT NULL,
+    citations TEXT DEFAULT '[]',
+    steps TEXT DEFAULT '[]',
+    ts TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor TEXT NOT NULL,                  -- user | agent:<name> | system
+    action TEXT NOT NULL,
+    target TEXT DEFAULT '',
+    payload TEXT DEFAULT '{}',
+    ts TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS glossary (
+    id TEXT PRIMARY KEY,
+    term TEXT NOT NULL,
+    translation TEXT NOT NULL,
+    lang TEXT DEFAULT 'zh',
+    ts TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_glossary_term ON glossary(term, lang);
+""",
+    ),
+    (
+        2,
+        """
+CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
+    text, content='segments', content_rowid='rowid', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS segments_ai AFTER INSERT ON segments BEGIN
+    INSERT INTO segments_fts(rowid, text) VALUES (new.rowid, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS segments_ad AFTER DELETE ON segments BEGIN
+    INSERT INTO segments_fts(segments_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS segments_au AFTER UPDATE ON segments BEGIN
+    INSERT INTO segments_fts(segments_fts, rowid, text) VALUES ('delete', old.rowid, old.text);
+    INSERT INTO segments_fts(rowid, text) VALUES (new.rowid, new.text);
+END;
+""",
+    ),
+]
+
+FTS_AVAILABLE = True
+
+
+def utcnow() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def cache_dir() -> Path:
+    """可重建缓存目录（kb.db / vectors/）——永不参与同步，可随时重建。"""
+    d = Path(settings.data_dir) / "cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def db_path() -> Path:
+    return cache_dir() / "kb.db"
+
+
+def get_conn() -> sqlite3.Connection:
+    conn = getattr(_local, "conn", None)
+    if conn is None:
+        conn = sqlite3.connect(str(db_path()), check_same_thread=False, timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        _local.conn = conn
+    return conn
+
+
+def close_conn() -> None:
+    conn = getattr(_local, "conn", None)
+    if conn is not None:
+        conn.close()
+        _local.conn = None
+
+
+def init_db() -> None:
+    global FTS_AVAILABLE
+    conn = get_conn()
+    # 先确保版本表存在，避免"查 schema_version 时表还不存在"
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+    conn.commit()
+    for version, sql in SCHEMA:
+        row = conn.execute("SELECT 1 FROM schema_version WHERE version=?", (version,)).fetchone()
+        if row is not None:
+            continue
+        try:
+            conn.executescript(sql)
+        except sqlite3.OperationalError as e:
+            if version == 2:
+                # FTS5 / trigram 不可用时降级，跳过该迁移
+                conn.rollback()
+                FTS_AVAILABLE = False
+                log.warning("FTS5 migration skipped (fallback to LIKE search): %s", e)
+                continue
+            raise
+        conn.execute("INSERT INTO schema_version(version) VALUES (?)", (version,))
+        conn.commit()
+    if FTS_AVAILABLE:
+        try:
+            conn.execute("SELECT count(*) FROM segments_fts").fetchone()
+            FTS_AVAILABLE = True
+        except sqlite3.OperationalError:
+            FTS_AVAILABLE = False
+
+
+def q(sql: str, args: tuple = ()) -> list[dict]:
+    rows = get_conn().execute(sql, args).fetchall()
+    return [dict(r) for r in rows]
+
+
+def one(sql: str, args: tuple = ()) -> dict | None:
+    row = get_conn().execute(sql, args).fetchone()
+    return dict(row) if row is not None else None
+
+
+def x(sql: str, args: tuple = ()) -> int:
+    conn = get_conn()
+    cur = conn.execute(sql, args)
+    conn.commit()
+    return cur.lastrowid or 0
+
+
+def exec_many(sql: str, seq: list[tuple]) -> None:
+    conn = get_conn()
+    conn.executemany(sql, seq)
+    conn.commit()
+
+
+def record_event(actor: str, action: str, target: str = "", payload: dict | None = None) -> None:
+    import json
+
+    x(
+        "INSERT INTO events(actor, action, target, payload, ts) VALUES (?,?,?,?,?)",
+        (actor, action, target, json.dumps(payload or {}, ensure_ascii=False), utcnow()),
+    )
+
+
+def fts_search_segments(match: str, limit: int = 20) -> list[dict]:
+    """关键词检索 segments：优先 trigram FTS5，短查询或无 FTS 时退化为 LIKE。"""
+    match = (match or "").strip()
+    if not match:
+        return []
+    if FTS_AVAILABLE and len(match) >= 3:
+        safe = f'"{match.replace(chr(34), "")}"'
+        try:
+            return q(
+                """
+                SELECT s.*, bm25(segments_fts) AS rank FROM segments_fts
+                JOIN segments s ON s.rowid = segments_fts.rowid
+                WHERE segments_fts MATCH ? ORDER BY rank LIMIT ?
+                """,
+                (safe, limit),
+            )
+        except sqlite3.OperationalError:
+            pass
+    # LIKE 兜底（FTS 缺失 / 过短查询 / 分词无命中）
+    return q(
+        "SELECT *, 0.0 AS rank FROM segments WHERE text LIKE ? LIMIT ?",
+        (f"%{match}%", limit),
+    )

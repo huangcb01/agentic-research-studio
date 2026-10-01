@@ -1,0 +1,308 @@
+"""LLM clients: OpenAI-compatible (strong / cheap) + deterministic MockLLM.
+
+Mock 模式：KB_LLM_STRONG_BASE_URL 为空或模型名以 "mock" 开头时启用。
+Mock 依据系统提示中的 "# agent: NAME" 标记返回确定性输出，
+保证无 API key 时全链路可跑通、可测试。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+
+import httpx
+
+from app.config import settings
+
+
+@dataclass
+class ToolCall:
+    name: str
+    args: dict
+
+
+@dataclass
+class LLMResult:
+    content: str | None = None
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    usage: dict = field(default_factory=dict)
+
+
+class LLM:
+    def __init__(self, base_url: str, api_key: str, model: str):
+        self.base_url = (base_url or "").rstrip("/")
+        self.api_key = api_key
+        self.model = model
+
+    @property
+    def is_mock(self) -> bool:
+        return not self.base_url or self.model.lower().startswith("mock")
+
+    def chat(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        temperature: float = 0.2,
+        max_tokens: int = 8192,
+    ) -> LLMResult:
+        if self.is_mock:
+            return MockLLM.run(messages, tools)
+        body: dict = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        resp = httpx.post(
+            f"{self.base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            json=body,
+            timeout=300,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        msg = data["choices"][0]["message"]
+        tcs = []
+        for tc in msg.get("tool_calls") or []:
+            fn = tc.get("function", {})
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            tcs.append(ToolCall(name=fn.get("name", ""), args=args))
+        return LLMResult(content=msg.get("content"), tool_calls=tcs, usage=data.get("usage") or {})
+
+
+def _agent_name(messages: list[dict]) -> str:
+    for m in messages:
+        if m.get("role") == "system":
+            m2 = re.search(r"# agent:\s*(\w+)", m.get("content") or "")
+            if m2:
+                return m2.group(1)
+    return "GENERIC"
+
+
+def _last_user(messages: list[dict]) -> str:
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            return m.get("content") or ""
+    return ""
+
+
+class MockLLM:
+    """确定性 mock：按 agent 标记返回合法（含工具调用）的输出。"""
+
+    @staticmethod
+    def run(messages: list[dict], tools: list[dict] | None) -> LLMResult:
+        agent = _agent_name(messages)
+        user = _last_user(messages)
+        has_tool = lambda name: bool(tools) and any(t.get("function", {}).get("name") == name for t in tools)
+
+        if agent == "NOTE_WRITER":
+            return LLMResult(content=_mock_note(user))
+        if agent == "QA_AGENT" and has_tool("search"):
+            n_assistant = sum(1 for m in messages if m.get("role") == "assistant")
+            if n_assistant == 0:
+                qz = _extract_question(user)
+                return LLMResult(tool_calls=[ToolCall("search", {"query": qz})])
+            return LLMResult(
+                tool_calls=[ToolCall("answer", {"answer": _mock_qa_answer(messages, user), "citations": _mock_citations(messages)})]
+            )
+        if agent == "CLASSIFY_NAME":
+            return LLMResult(content=json.dumps({"names": _mock_names(user)}, ensure_ascii=False))
+        if agent == "CLASSIFY_ASSIGN":
+            return LLMResult(content=json.dumps({"category": _mock_assign(user)}, ensure_ascii=False))
+        if agent == "TLDR":
+            return LLMResult(content=_mock_tldr(user))
+        if agent == "WHY_YOU":
+            return LLMResult(content=_mock_why_you(user))
+        if agent == "MERGE":
+            return LLMResult(content=_mock_merge(user))
+        if agent == "RESEARCH_DECOMPOSE":
+            return LLMResult(content=json.dumps({"subquestions": [f"sub: {user[:60]} A", f"sub: {user[:60]} B"]}, ensure_ascii=False))
+        if agent == "RESEARCH_SKIM":
+            return LLMResult(content=json.dumps({"selected": _mock_skim(user)}, ensure_ascii=False))
+        if agent == "RESEARCH_SYNTH":
+            return LLMResult(content=_mock_research_report(user))
+        if agent == "LINT":
+            return LLMResult(content=json.dumps({"findings": []}, ensure_ascii=False))
+        if agent == "CONTRADICTION":
+            return LLMResult(content=json.dumps({"contradictions": []}, ensure_ascii=False))
+        if agent == "COMPILATION":
+            return LLMResult(content=f"# 编译视图（mock）\n\n基于主题「{user[:80]}」生成的 Wiki 页。\n")
+        if agent == "GLOBAL_QA":
+            return LLMResult(content=f"（mock 全局综合）关于「{user[:60]}」：库内现有相关内容如下……")
+        if agent == "VERSION_DIFF":
+            return LLMResult(content="（mock）v2 变更：摘要补充了实验细节，方法部分无实质变化。")
+        if agent == "TRANSLATE":
+            m = re.search(r'"term"\s*:\s*"([^"]+)"', user)
+            return LLMResult(content=json.dumps({"translation": f"{m.group(1)}（译）"}, ensure_ascii=False) if m else json.dumps({"translation": ""}))
+        return LLMResult(content=f"(mock {agent}) 已处理：{user[:80]}")
+
+
+# ---------- mock helpers ----------
+
+def _extract_question(user: str) -> str:
+    m = re.search(r"QUESTION:\s*(.+)", user)
+    return (m.group(1).strip() if m else user.strip())[:120]
+
+
+def _mock_note(user: str) -> str:
+    segs = re.findall(r"SEQ=(\S+?)\|SID=(\S+?)\|T=(.+?)(?:\n|$)", user)
+    bullets = "\n".join(
+        f"- 要点 {i+1}：{t.strip()[:120]} `[[@src:{sid}#{seq}]]`" for i, (seq, sid, t) in enumerate(segs[:8])
+    ) or "- （mock）未提供源片段"
+    title = re.search(r"TITLE:\s*(.+)", user)
+    title = title.group(1).strip() if title else "笔记（mock）"
+    return f"""<!-- auto:begin:概述 -->
+{title}：（mock 生成的概括）本文/本材料围绕该主题展开，核心内容见下方要点。
+<!-- auto:end -->
+
+## 核心要点
+<!-- auto:begin:要点 -->
+{bullets}
+<!-- auto:end -->
+
+## 方法与结构
+<!-- auto:begin:方法 -->
+（mock）按原文结构组织：引言 → 主体 → 结论。
+<!-- auto:end -->
+
+## 关键数据与结论
+<!-- auto:begin:结论 -->
+（mock）结论以原文为准，见锚点引用。
+<!-- auto:end -->
+
+## 术语
+<!-- auto:begin:术语 -->
+| 术语 | 说明 |
+|---|---|
+| (mock) | (mock) |
+<!-- auto:end -->
+
+## 与已有知识的联系
+<!-- auto:begin:联系 -->
+（mock）无。
+<!-- auto:end -->
+
+## 遗留问题
+<!-- auto:begin:问题 -->
+1. （mock）待补充。
+<!-- auto:end -->
+"""
+
+
+def _mock_citations(messages: list[dict]) -> list[dict]:
+    cits: list[dict] = []
+    for m in messages:
+        if m.get("role") == "tool" and m.get("name") == "search":
+            try:
+                for r in json.loads(m.get("content") or "[]")[:3]:
+                    cits.append({"segment_id": r["segment_id"], "source_id": r["source_id"], "quote": r["text"][:80]})
+            except json.JSONDecodeError:
+                pass
+        if cits:
+            break
+    return cits
+
+
+def _mock_qa_answer(messages: list[dict], user: str) -> str:
+    qz = _extract_question(user)
+    cits = _mock_citations(messages)
+    if not cits:
+        return f"关于「{qz}」：库中未检索到充分依据，暂无法回答。"
+    c = cits[0]
+    return f"关于「{qz}」：依据库内材料，相关原文为“{c['quote']}……”。（mock 回答，引用 {c['segment_id']}）"
+
+
+def _mock_names(user: str) -> list[str]:
+    try:
+        payload = json.loads(user)
+        return payload.get("names", [f"主题{i+1}" for i in range(len(payload.get("clusters", [])))])
+    except json.JSONDecodeError:
+        return ["主题A", "主题B"]
+
+
+def _mock_assign(user: str) -> str:
+    m = re.search(r"CANDIDATES:\s*(.+)", user)
+    cands = [c.strip() for c in (m.group(1).split(",") if m else ["未分类"])]
+    return cands[0] if cands else "未分类"
+
+
+def _mock_tldr(user: str) -> str:
+    m = re.search(r"ABSTRACT:\s*(.+?)(?:\n|$)", user, re.DOTALL)
+    text = (m.group(1).strip() if m else user)[:200]
+    return f"（mock TL;DR）{text}"
+
+
+def _mock_why_you(user: str) -> str:
+    m = re.search(r"NOTES:\s*(.+?)(?:\n|$)", user)
+    notes = (m.group(1) if m else "库内笔记").split(",")[:3]
+    return f"（mock）与你库内的 {len(notes)} 篇笔记相关：{', '.join(n.strip() for n in notes if n.strip())}。"
+
+
+def _mock_merge(user: str) -> str:
+    ours = re.search(r"OURS:\n(.*?)(?=\nTHEIRS:)", user, re.DOTALL)
+    theirs = re.search(r"THEIRS:\n(.*?)\n?END", user, re.DOTALL)
+    o = ours.group(1).strip() if ours else ""
+    t = theirs.group(1).strip() if theirs else ""
+    if not t:
+        return o
+    if not o:
+        return t
+    if o == t:
+        return o
+    return f"{o}\n\n---\n\n{t}"
+
+
+def _mock_skim(user: str) -> list[str]:
+    ids = re.findall(r"ID=(\S+?)\|", user)
+    return ids[:2]
+
+
+def _mock_research_report(user: str) -> str:
+    topic = re.search(r"TOPIC:\s*(.+?)(?:\n|$)", user)
+    t = topic.group(1).strip() if topic else user[:60]
+    return f"""<!-- auto:begin:概述 -->
+关于「{t}」的研究综述（mock 报告）：现有工作可分为两条主线。
+<!-- auto:end -->
+
+## 子问题 A
+（mock）证据见引用片段。`[[@src:mock#0]]`
+
+## 子问题 B
+（mock）证据见引用片段。`[[@src:mock#1]]`
+
+## 结论
+（mock）综合来看，该方向仍有开放问题。
+"""
+
+
+_cached: dict[str, LLM] = {}
+
+
+def get_strong() -> LLM:
+    key = "strong"
+    if key not in _cached:
+        _cached[key] = LLM(settings.llm_strong_base_url, settings.llm_strong_api_key, settings.llm_strong_model)
+    return _cached[key]
+
+
+def get_cheap() -> LLM:
+    key = "cheap"
+    if key not in _cached:
+        s = settings
+        # 廉价档未配置时回退到强模型端点
+        if s.llm_cheap_base_url:
+            _cached[key] = LLM(s.llm_cheap_base_url, s.llm_cheap_api_key, s.llm_cheap_model)
+        else:
+            _cached[key] = LLM(s.llm_strong_base_url, s.llm_strong_api_key, s.llm_strong_model)
+    return _cached[key]
+
+
+def is_mock_mode() -> bool:
+    return get_strong().is_mock

@@ -1,0 +1,54 @@
+# 本地优先部署：docker compose up -d
+# 用法：cp .env.example .env  填入 LLM 网关与（可选）推送配置，再启动。
+# 数据全部落在 kb-data 卷（data/raw data/notes data/state 可同步；data/cache 为可重建缓存）。
+services:
+  kb:
+    build: .
+    container_name: akb
+    ports:
+      - "${KB_PORT:-8000}:8000"
+    environment:
+      KB_DATA_DIR: /srv/akb/data
+      KB_BIND_HOST: 0.0.0.0
+      KB_BIND_PORT: "8000"
+      KB_IS_PRIMARY: "${KB_IS_PRIMARY:-true}"
+      KB_AUTH_ENABLED: "${KB_AUTH_ENABLED:-false}"
+      KB_AUTH_PASSWORD: "${KB_AUTH_PASSWORD:-}"
+      # 本地嵌入（Ollama bge-m3）；未起 Ollama 时自动降级 hash 嵌入
+      KB_EMBED_MODE: "${KB_EMBED_MODE:-ollama}"
+      KB_EMBED_MODEL: "${KB_EMBED_MODEL:-bge-m3}"
+      KB_OLLAMA_BASE_URL: http://ollama:11434
+      # LLM 网关（OpenAI 兼容）。留空则进入 mock 模式，可离线跑通全链路。
+      KB_LLM_STRONG_BASE_URL: "${KB_LLM_STRONG_BASE_URL:-}"
+      KB_LLM_STRONG_API_KEY: "${KB_LLM_STRONG_API_KEY:-}"
+      KB_LLM_STRONG_MODEL: "${KB_LLM_STRONG_MODEL:-}"
+      KB_LLM_CHEAP_BASE_URL: "${KB_LLM_CHEAP_BASE_URL:-}"
+      KB_LLM_CHEAP_API_KEY: "${KB_LLM_CHEAP_API_KEY:-}"
+      KB_LLM_CHEAP_MODEL: "${KB_LLM_CHEAP_MODEL:-}"
+      KB_ARXIV_CATEGORIES: "${KB_ARXIV_CATEGORIES:-[\"cs.CL\", \"cs.LG\", \"cs.AI\", \"cs.IR\"]}"
+    volumes:
+      - kb-data:/srv/akb/data
+    depends_on:
+      - ollama
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: akb-ollama
+    # 启动即拉取嵌入模型（首次较慢）
+    command: ["sh", "-c", "ollama pull bge-m3 && ollama serve"]
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+    # 如需 GPU，取消注释：
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+volumes:
+  kb-data:
+  ollama-data:
