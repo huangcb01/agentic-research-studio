@@ -108,7 +108,7 @@ def test_vector_store_roundtrip(tmp_path):
 def test_tasks_queue():
     db.x("INSERT INTO sources(id,type,title,status,created_at) VALUES ('sx','paper','x','ready','2026-10-02')")
 
-    def work(job_id, n):
+    def work(n, job_id=""):
         tasks.set_progress(job_id, 0.5, "halfway")
         return n * 2
 

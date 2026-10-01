@@ -26,7 +26,8 @@ def submit(kind: str, fn, *args, agent: str = "", **kwargs) -> str:
 def _run(job_id: str, fn, args: tuple, kwargs: dict) -> None:
     db.x("UPDATE jobs SET status='running' WHERE id=?", (job_id,))
     try:
-        fn(job_id, *args, **kwargs)
+        # job_id 以关键字传入：worker 签名为 fn(*业务参数, job_id="")
+        fn(*args, job_id=job_id, **kwargs)
         db.x("UPDATE jobs SET status='done', progress=1, finished_at=? WHERE id=?", (db.utcnow(), job_id))
     except Exception as e:
         log.exception("job %s failed", job_id)
