@@ -49,5 +49,5 @@
 
 - 全量 `uv run pytest -q`：79（第一轮）+ 20（第二轮）全绿
 - `uv run ruff check app/ tests/` 0 错误；`uv run mypy app/` 0 错误
-- `node --check web/*.js` 通过
-- 本地起服冒烟（KB_DATA_DIR 临时目录）核心端点 200
+- `node --check web/*.js`（3 个 JS）通过
+- 本地起服冒烟（KB_DATA_DIR 临时目录、全新库）：init_db retention 无报错、`GET /api/sources` 200
