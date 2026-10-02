@@ -5,12 +5,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
+import os
+import time
+from pathlib import Path
+
 from app.agents.prompts import MERGE_SYS
 from app.core import db, llm
 from app.notes import sections
 from app.sync import gitnotes
 
 RESOLVING_LOCK = "resolving.lock"
+LOCK_STALE_SECONDS = 600  # 锁 TTL：超过 10 分钟视为陈旧（持锁进程已死/卡死），允许抢占
 
 
 def _llm_merge(ours: str, theirs: str) -> str:
@@ -60,14 +67,30 @@ def merge_docs(base_md: str, ours_md: str, theirs_md: str) -> str:
     return out
 
 
+def _lock_stale(lock: Path) -> bool:
+    """仅当锁内容是可解析 JSON 且 ts 已超 LOCK_STALE_SECONDS 才判陈旧；
+    无法解析 / 缺 ts 一律视为新鲜（保守，不抢别人正在用的锁）。"""
+    try:
+        data = json.loads(lock.read_text(encoding="utf-8"))
+        ts = float(data["ts"])
+    except Exception:
+        return False
+    return time.time() - ts > LOCK_STALE_SECONDS
+
+
 def _acquire_lock() -> bool:
     lock = gitnotes.repo_dir() / RESOLVING_LOCK
-    try:
-        with lock.open("x", encoding="utf-8") as f:
-            f.write("1")
-    except FileExistsError:
-        return False
-    return True
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        try:
+            with lock.open("x", encoding="utf-8") as f:
+                f.write(json.dumps({"pid": os.getpid(), "ts": time.time()}))
+            return True
+        except FileExistsError:
+            if not _lock_stale(lock):
+                return False  # 另一端正在消解，尊重新鲜锁
+            with contextlib.suppress(FileNotFoundError):
+                lock.unlink()  # 陈旧锁（持锁者已死），清掉重试；已被别的进程清掉则直接重试
 
 
 def _release_lock() -> None:

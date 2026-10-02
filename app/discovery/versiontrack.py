@@ -13,7 +13,8 @@ from app.agents.prompts import VERSION_DIFF_SYS
 from app.core import db, llm, util
 from app.discovery.sources import arxiv
 
-_ARXIV_ID = re.compile(r"^\d{4}\.\d{4,5}$")
+# 兼容新式（2401.12345）与旧式（cs/0301001、hep-th/0301001、q-bio.NC/0301001）arXiv id
+_ARXIV_ID = re.compile(r"^(?:\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})$", re.IGNORECASE)
 
 
 def _tracked_sources() -> list[dict]:

@@ -58,11 +58,16 @@ def start() -> BackgroundScheduler | None:
     if not settings.is_primary or _s is not None:
         return _s
     # cron 表达式按机器本地时区解释（个人本地工具，设时间符合直觉）
+    # 错过补偿：机器休眠/卡顿错过 cron 窗口后 1 小时宽限期内补跑，多次错过合并成一次
     _s = BackgroundScheduler()
-    _s.add_job(_radar, CronTrigger.from_crontab(settings.radar_cron), id="radar", replace_existing=True)
-    _s.add_job(_weekly, CronTrigger.from_crontab(settings.weekly_cron), id="weekly", replace_existing=True)
-    _s.add_job(_lint, CronTrigger.from_crontab(settings.lint_cron), id="lint", replace_existing=True)
-    _s.add_job(_version_check, CronTrigger.from_crontab(settings.version_check_cron), id="version-check", replace_existing=True)
+    _s.add_job(_radar, CronTrigger.from_crontab(settings.radar_cron), id="radar", replace_existing=True,
+               misfire_grace_time=3600, coalesce=True)
+    _s.add_job(_weekly, CronTrigger.from_crontab(settings.weekly_cron), id="weekly", replace_existing=True,
+               misfire_grace_time=3600, coalesce=True)
+    _s.add_job(_lint, CronTrigger.from_crontab(settings.lint_cron), id="lint", replace_existing=True,
+               misfire_grace_time=3600, coalesce=True)
+    _s.add_job(_version_check, CronTrigger.from_crontab(settings.version_check_cron), id="version-check", replace_existing=True,
+               misfire_grace_time=3600, coalesce=True)
     _s.start()
     log.info("scheduler started (primary=%s)", settings.is_primary)
     return _s

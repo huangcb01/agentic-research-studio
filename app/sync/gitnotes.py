@@ -21,7 +21,11 @@ def repo_dir() -> Path:
 
 
 def _git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=str(cwd or repo_dir()), capture_output=True, text=True, timeout=60)
+    # 显式 UTF-8：text=True 单独使用时按平台默认编码解码（中文 Windows 控制台下是 GBK），
+    # git 输出含非 ASCII（中文提交信息/文件名）时会 UnicodeDecodeError
+    return subprocess.run(
+        ["git", *args], cwd=str(cwd or repo_dir()), capture_output=True, text=True, encoding="utf-8", timeout=60
+    )
 
 
 def _ensure_ident(d: Path) -> None:

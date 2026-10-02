@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urljoin
 
 import httpx
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from app.core import db, store, tasks, util
+from app.core import db, netguard, store, tasks, util
 from app.ingest import pipeline
 from app.notes import bibtex
 
@@ -18,42 +21,65 @@ router = APIRouter()
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 
+# CPU 密集解析专用线程池：不占 loop 默认池（其线程名 asyncio_*，且会与 run_in_executor 的其他任务混跑），
+# 线程名 ThreadPoolExecutor-*，便于从线程 dump 里识别上传解析负载
+_parse_pool = ThreadPoolExecutor(max_workers=4)
+
 
 def _submit(source_id: str, parsed) -> str:
     return tasks.submit("ingest", pipeline.run_ingest, source_id, parsed, agent="ingest")
 
 
 def _assert_public_url(url: str) -> None:
-    """拒绝内网/环回/链路本地/保留地址（防 SSRF）。注意：DNS 解析后校验，仍有 rebinding 残余风险。"""
-    import ipaddress
-    import socket
-    from urllib.parse import urlparse
-
-    u = urlparse(url)
-    if u.scheme not in ("http", "https") or not u.hostname:
-        raise HTTPException(400, "only http(s) URLs are supported")
-    host = u.hostname
+    """薄封装：真正校验在 core.netguard（统一 SSRF 护栏），这里只把 ValueError 转成 HTTP 400。"""
     try:
-        infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80))
-    except socket.gaierror as e:
-        raise HTTPException(400, f"host not resolvable: {host}") from e
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
-            raise HTTPException(400, f"refusing to fetch non-public address: {host}")
+        netguard.assert_public_url(url)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+def _fetch_public(url: str, max_hops: int = 5) -> httpx.Response:
+    """手动跟随重定向，每一跳都重新过公网校验。
+
+    httpx.get(follow_redirects=True) 跟随 302 时没有护栏——外部 URL 可被 302 弹进内网（SSRF）。
+    首跳走 _assert_public_url（保持 API 层原语义）；重定向目标直接走 netguard 而不经过
+    封装，保证封装被替换（如测试 mock 首跳校验）时护栏不失效。
+    """
+    cur = url
+    for hop in range(max_hops + 1):
+        if hop == 0:
+            _assert_public_url(cur)
+        else:
+            try:
+                netguard.assert_public_url(cur)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+        r = httpx.get(cur, timeout=60, follow_redirects=False)
+        if r.status_code in (301, 302, 303, 307, 308):
+            loc = r.headers.get("location") or ""
+            if not loc:
+                raise HTTPException(400, "redirect without location")
+            cur = urljoin(cur, loc)
+            continue
+        r.raise_for_status()
+        return r
+    raise HTTPException(400, "too many redirects")
 
 
 @router.post("/upload")
 async def upload(file: UploadFile = File(...), source_type: str = Form(""), external_id: str = Form("")):
-    data = b""
+    buf = bytearray()
     while chunk := await file.read(1024 * 1024):
-        data += chunk
-        if len(data) > MAX_UPLOAD_BYTES:
+        buf += chunk
+        if len(buf) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, f"file too large (limit {MAX_UPLOAD_BYTES // 1024 // 1024}MB)")
-    if not data:
+    if not buf:
         raise HTTPException(400, "empty file")
     try:
-        res = pipeline.prepare(data, file.filename or "upload.bin", source_type, external_id)
+        # CPU 密集解析（PDF/PPTX 等）放解析线程池，避免大文件上传阻塞事件循环
+        res = await asyncio.get_running_loop().run_in_executor(
+            _parse_pool, pipeline.prepare, bytes(buf), file.filename or "upload.bin", source_type, external_id
+        )
     except Exception as e:
         raise HTTPException(400, f"解析失败: {e}") from e
     if "duplicate_of" in res:
@@ -69,8 +95,9 @@ def add_url(body: dict):
         raise HTTPException(400, "url required")
     _assert_public_url(url)
     try:
-        r = httpx.get(url, timeout=60, follow_redirects=True)
-        r.raise_for_status()
+        r = _fetch_public(url)
+    except HTTPException:
+        raise  # 公网校验 / 重定向校验的 400 原样透出，不包成 502
     except Exception as e:
         raise HTTPException(502, f"download failed: {e}") from e
     ct = r.headers.get("content-type", "")
@@ -128,12 +155,38 @@ def list_sources(q: str = "", category_id: str = "", limit: int = 200, offset: i
         args += [f"%{q}%", f"%{q}%"]
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
     rows = db.q(f"SELECT * FROM sources{where} ORDER BY created_at DESC LIMIT ? OFFSET ?", (*args, limit, offset))
+    ids = tuple(r["id"] for r in rows)
+    notes_by_id: dict[str, dict] = {}
+    cats_by_id: dict[str, list[str]] = {}
+    segs_by_id: dict[str, int] = {}
+    if ids:
+        ph = ",".join("?" * len(ids))
+        # note：引用该来源的最近一条笔记（json_each 展开后按 updated_at 降序，Python 去重取首条）
+        for n in db.q(
+            "SELECT n.id, n.title, n.status, je.value AS sid, n.updated_at "
+            f"FROM notes n, json_each(COALESCE(NULLIF(n.source_ids, ''), '[]')) je WHERE je.value IN ({ph}) "
+            "ORDER BY n.updated_at DESC",
+            ids,
+        ):
+            if n["sid"] not in notes_by_id:
+                notes_by_id[n["sid"]] = {"id": n["id"], "title": n["title"], "status": n["status"]}
+        for c in db.q(
+            "SELECT ci.item_id AS sid, c.name "
+            f"FROM category_items ci JOIN categories c ON c.id=ci.category_id "
+            f"WHERE ci.item_kind='source' AND ci.item_id IN ({ph}) ORDER BY ci.rowid",
+            ids,
+        ):
+            cats_by_id.setdefault(c["sid"], []).append(c["name"])
+        for s in db.q(f"SELECT source_id, COUNT(*) AS c FROM segments WHERE source_id IN ({ph}) GROUP BY source_id", ids):
+            segs_by_id[s["source_id"]] = s["c"]
     out = []
     for r in rows:
-        note = _note_for_source(r["id"])
-        cat_sql = "SELECT c.name FROM category_items ci JOIN categories c ON c.id=ci.category_id WHERE ci.item_kind='source' AND ci.item_id=?"
-        cats = [c["name"] for c in db.q(cat_sql, (r["id"],))]
-        out.append({**r, "note": note, "categories": cats, "n_segments": _seg_count(r["id"])})
+        out.append({
+            **r,
+            "note": notes_by_id.get(r["id"]),
+            "categories": cats_by_id.get(r["id"], []),
+            "n_segments": segs_by_id.get(r["id"], 0),
+        })
     return {"sources": out}
 
 

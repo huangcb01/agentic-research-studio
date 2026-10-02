@@ -53,14 +53,16 @@ async def lifespan(app: FastAPI):
 
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
-        # 子资源（iframe/下载）无法携带 Authorization 头，允许 ?token= 查询参数兜底
         if (
             settings.auth_enabled
             and request.url.path.startswith("/api")
             and request.url.path != "/api/admin/login"
         ):
             token = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
-            if not token:
+            if not token and request.url.path.endswith("/file"):
+                # 子资源（PDF 内联查看/下载）无法携带 Authorization 头，仅 file 端点允许
+                # ?token= 查询参数兜底；其余 /api 端点只认 header，避免 token 泄漏到
+                # 访问日志 / 浏览器历史 / Referer
                 token = request.query_params.get("token", "")
             if not auth.is_valid_token(token):
                 return JSONResponse({"detail": "unauthorized"}, status_code=401)

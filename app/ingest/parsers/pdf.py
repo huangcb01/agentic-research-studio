@@ -64,7 +64,10 @@ def parse_pdf(data: bytes) -> ParseResult:
     if not title and segments:
         title = segments[0].text[:120]
     if not authors:
-        m = re.search(r"authors?\s*[:：]\s*(.+)", (meta.get("title") or ""), re.IGNORECASE)
+        # 优先在前 3 个片段（首页正文）里找 "Authors: ..."，找不到再退回 meta title
+        m = re.search(r"authors?\s*[:：]\s*(.+)", "\n".join(s.text for s in segments[:3]), re.IGNORECASE)
+        if not m:
+            m = re.search(r"authors?\s*[:：]\s*(.+)", (meta.get("title") or ""), re.IGNORECASE)
         if m:
             authors = m.group(1).strip()
     return ParseResult(title=title or "未命名 PDF", authors=authors, segments=segments, meta={"pages": n_pages})

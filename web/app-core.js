@@ -74,7 +74,7 @@ function toast(msg, isErr = false) {
 function openModal(title, bodyHtml, footHtml = "") {
   const root = $("#modal-root");
   root.innerHTML = `<div class="modal-mask"><div class="modal">
-    <div class="modal-h"><span>${title}</span><button type="button" data-close>×</button></div>
+    <div class="modal-h"><span>${esc(title)}</span><button type="button" data-close>×</button></div>
     <div class="modal-b">${bodyHtml}</div>
     ${footHtml ? `<div class="modal-f">${footHtml}</div>` : ""}
   </div></div>`;

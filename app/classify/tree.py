@@ -62,6 +62,24 @@ def _assign(item_kind: str, item_id: str, cat_id: str, origin: str) -> None:
     )
 
 
+UNCATEGORIZED = "待分类"  # LLM 不可用时的固定兜底桶：网关故障期间入库统一落这里，避免每次各建一类（雪崩）
+
+
+def _fallback_bucket(source_id: str, note_id: str) -> str:
+    """LLM 失败兜底：按名字 find-or-create 固定「待分类」分类，source/note 均 auto 归属。"""
+    row = db.one("SELECT id FROM categories WHERE name=?", (UNCATEGORIZED,))
+    if row:
+        cid = row["id"]
+    else:
+        cid = create_category(UNCATEGORIZED)
+        db.record_event("agent:classifier", "cat-created", cid, {"name": UNCATEGORIZED, "reason": "llm-unavailable"})
+    _assign("source", source_id, cid, "auto")
+    if note_id:
+        _assign("note", note_id, cid, "auto")
+        db.x("UPDATE notes SET category_id=?, updated_at=? WHERE id=?", (cid, util.utcnow(), note_id))
+    return cid
+
+
 def on_ingest(source_id: str, note_id: str) -> str | None:
     cats = db.q("SELECT * FROM categories")
     text = _item_text("source", source_id) or _item_text("note", note_id)
@@ -77,7 +95,8 @@ def on_ingest(source_id: str, note_id: str) -> str | None:
         return cid
 
     candidates = [c["name"] for c in cats]
-    target_name = None
+    target_name: str | None = None
+    llm_ok = False
     try:
         res = llm.get_cheap().chat(
             [
@@ -86,10 +105,17 @@ def on_ingest(source_id: str, note_id: str) -> str | None:
             ],
             temperature=0.0,
         )
-        data = util.jloads(res.content, {})
-        target_name = (data.get("category") or "").strip() or None
+        data = json.loads(res.content or "")  # 抛异常 / 非 JSON → llm_ok=False
+        if isinstance(data, dict):  # 合法 JSON 对象（即使 category 为空）→ llm_ok=True
+            llm_ok = True
+            cat = data.get("category")
+            target_name = cat.strip() if isinstance(cat, str) and cat.strip() else None
     except Exception:
-        target_name = None
+        pass
+
+    if not llm_ok:
+        # LLM 网关故障：统一落固定「待分类」桶，不再每次入库新建分类（防雪崩）
+        return _fallback_bucket(source_id, note_id)
 
     if target_name and target_name != "NEW":
         cat = next((c for c in cats if c["name"] == target_name), None)
@@ -159,6 +185,8 @@ def recluster() -> dict:
             centers.append(list(v))
 
     db.x("DELETE FROM category_items WHERE origin='auto'")
+    # 清理空壳分类：清完 auto 后没有任何条目且未被用户锁定的旧分类删除（有 user 条目或已锁定的保留）
+    db.x("DELETE FROM categories WHERE user_locked=0 AND id NOT IN (SELECT category_id FROM category_items)")
     made = 0
     for cl in clusters:
         name = _name_for([items[i]["text"] for i in cl][:8])
@@ -167,7 +195,8 @@ def recluster() -> dict:
         for i in cl:
             it = items[i]
             _assign(it["kind"], it["id"], cid, "auto")
-            if it["kind"] == "note":
+            # 有 user 归属（手动移动过）的笔记不能被打回自动聚类
+            if it["kind"] == "note" and not db.one("SELECT 1 FROM category_items WHERE item_kind='note' AND item_id=? AND origin='user'", (it["id"],)):
                 db.x("UPDATE notes SET category_id=? WHERE id=?", (cid, it["id"]))
     return {"clusters": made}
 

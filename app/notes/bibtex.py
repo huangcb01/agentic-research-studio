@@ -9,6 +9,9 @@ import httpx
 from app.core import db
 from app.core.util import dumps, jloads, new_id, utcnow
 
+# arXiv id：新式（2401.12345）/ 旧式（cs/0301001、q-bio.NC/0301001），允许尾部版本号 v\d+
+_ARXIV_ID = re.compile(r"^(?:\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?$", re.IGNORECASE)
+
 
 def _get(url: str, **kw) -> httpx.Response:
     r = httpx.get(url, timeout=20, follow_redirects=True, **kw)
@@ -60,10 +63,10 @@ def fetch_fields(source: dict) -> dict:
     ext = (source.get("external_id") or "").strip()
     fields = {"title": source.get("title") or "", "author": source.get("authors") or ""}
     try:
-        if re.match(r"^\d{4}\.\d{4,5}", ext) or ext.lower().startswith("arxiv:"):
+        if _ARXIV_ID.match(ext) or ext.lower().startswith("arxiv:"):
             aid = re.sub(r"(?i)^arxiv:", "", ext)
-            aid = re.sub(r"v\d+$", "", aid)
-            fields.update(_arxiv(aid))
+            aid = re.sub(r"(?i)v\d+$", "", aid)
+            fields.update(_arxiv(aid))  # 旧式 id 以完整形式调用（export API 的 id_list 接受）
         elif ext.lower().startswith("10."):
             fields.update({k: v for k, v in _doi(ext).items() if v})
         elif re.match(r"^97[89]\d{10}$", ext.replace("-", "")):

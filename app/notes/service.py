@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from app.core import db, paths, util
 from app.core.vectors import get_embedder, get_vector_store
 from app.notes import anchors, sections, versions
+
+log = logging.getLogger("kb.notes")
 
 # ---------------- 文件 IO ----------------
 
@@ -54,8 +57,8 @@ def persist_vector(note_id: str, doc: sections.NoteDoc) -> None:
         vs = get_vector_store()
         vs.delete_notes([note_id])
         vs.upsert_notes([{"id": note_id, "vector": [float(x) for x in vec], "title": doc.frontmatter.get("title", "")}])
-    except Exception:
-        pass
+    except Exception as e:
+        log.warning("note vector persist failed %s: %s", note_id, e)
 
 
 def persist_note(note_id: str, md: str, actor: str) -> str:

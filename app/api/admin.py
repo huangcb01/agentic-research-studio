@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from fastapi import APIRouter, HTTPException
 
@@ -11,8 +12,13 @@ from app.core import auth, db, paths, tasks
 from app.sync import gitnotes, rebuild
 
 router = APIRouter()
+log = logging.getLogger("kb.admin")
 
-_MASKED = {"llm_strong_api_key", "llm_cheap_api_key", "vision_api_key", "smtp_password", "auth_password"}
+# 敏感键：含凭据的键一律脱敏后返回，防明文经 API 响应外泄
+_MASKED = {
+    "llm_strong_api_key", "llm_cheap_api_key", "vision_api_key", "smtp_password", "auth_password",
+    "s2_api_key", "push_feishu_webhook",
+}
 # 注意：is_primary 不可编辑——主从必须是每机 .env 配置，写进同步的 settings.json 会造成双主
 _EDITABLE = {
     "arxiv_categories", "digest_size", "arxiv_daily_limit", "embed_mode", "embed_model",
@@ -27,14 +33,24 @@ def _override_file():
 
 
 def load_overrides() -> None:
+    """只应用 _EDITABLE 白名单内的运行时覆盖。
+
+    settings.json 参与同步（Syncthing 可能带回对端版本），auth_enabled / data_dir / is_primary
+    等非白名单键不得借此生效——否则同步文件就能关掉认证或造成双主。
+    """
     p = _override_file()
-    if p.exists():
-        try:
-            for k, v in json.loads(p.read_text()).items():
-                if hasattr(settings, k):
-                    setattr(settings, k, v)
-        except Exception:
-            pass
+    if not p.exists():
+        return
+    try:
+        data = json.loads(p.read_text())
+    except Exception as e:
+        log.warning("settings override ignored (unparseable): %s", e)
+        return
+    for k, v in data.items():
+        if k not in _EDITABLE or not hasattr(settings, k):
+            log.warning("settings override ignored (not editable): %s", k)
+            continue
+        setattr(settings, k, v)
 
 
 def _mask(val: str) -> str:

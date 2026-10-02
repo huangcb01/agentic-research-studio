@@ -285,8 +285,13 @@ async function viewQA() {
     box.querySelector(".empty")?.remove();
     $$("#qa-slist a").forEach((a) => a.classList.toggle("on", a.dataset.sid === sid));
     for (const m of s.messages || []) {
-      const msteps = JSON.parse(m.steps || "[]");
-      const mcites = JSON.parse(m.citations || "[]");
+      // 历史数据可能被外部编辑/截断：解析失败降级为 []，避免整个 QA 视图白屏
+      let msteps = [];
+      try { msteps = JSON.parse(m.steps || "[]"); } catch { msteps = []; }
+      let mcites = [];
+      try { mcites = JSON.parse(m.citations || "[]"); } catch { mcites = []; }
+      if (!Array.isArray(msteps)) msteps = [];
+      if (!Array.isArray(mcites)) mcites = [];
       if (m.role === "user") {
         box.insertAdjacentHTML("beforeend", `<div class="qa-msg user"><div class="who">你</div><div class="body">${esc(m.content)}</div></div>`);
       } else {

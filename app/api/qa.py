@@ -32,7 +32,8 @@ def get_session(sid: str):
     s = db.one("SELECT * FROM qa_sessions WHERE id=?", (sid,))
     if not s:
         raise HTTPException(404, "session not found")
-    msgs = db.q("SELECT role, content, citations, steps, ts FROM qa_messages WHERE session_id=? ORDER BY ts", (sid,))
+    # ts 为秒级精度，同秒多条消息排序不确定，rowid（插入序）兜底保证稳定
+    msgs = db.q("SELECT role, content, citations, steps, ts FROM qa_messages WHERE session_id=? ORDER BY ts, rowid", (sid,))
     return {**s, "messages": msgs}
 
 

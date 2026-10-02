@@ -8,10 +8,10 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
-from datetime import UTC, datetime
 from pathlib import Path
 
 from app.config import settings
+from app.core import util
 
 log = logging.getLogger("kb.db")
 _local = threading.local()
@@ -307,8 +307,8 @@ CREATE INDEX IF NOT EXISTS idx_highlights_source ON pdf_highlights(source_id);
 FTS_AVAILABLE = True
 
 
-def utcnow() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+# utcnow 唯一实现在 util 模块，这里仅保留别名，既有 db.utcnow() 调用点无需改动
+utcnow = util.utcnow
 
 
 def cache_dir() -> Path:
@@ -340,6 +340,30 @@ def close_conn() -> None:
         _local.conn = None
 
 
+def apply_retention() -> None:
+    """保留策略：缓存 DB 封顶，防止无界增长。
+
+    jobs 保留最新 200 条、events 保留最新 5000 条、note_versions 每个 note 保留最新 20 条，
+    均按 rowid 判定新旧。空表调用无副作用。
+    """
+    conn = get_conn()
+    conn.execute("DELETE FROM jobs WHERE rowid NOT IN (SELECT rowid FROM jobs ORDER BY rowid DESC LIMIT 200)")
+    conn.execute("DELETE FROM events WHERE rowid NOT IN (SELECT rowid FROM events ORDER BY rowid DESC LIMIT 5000)")
+    conn.execute(
+        """
+        DELETE FROM note_versions
+        WHERE rowid NOT IN (
+            SELECT rowid FROM (
+                SELECT rowid, ROW_NUMBER() OVER (PARTITION BY note_id ORDER BY rowid DESC) AS rn
+                FROM note_versions
+            ) AS ranked
+            WHERE rn <= 20
+        )
+    """
+    )
+    conn.commit()
+
+
 def init_db() -> None:
     global FTS_AVAILABLE
     conn = get_conn()
@@ -368,6 +392,11 @@ def init_db() -> None:
             FTS_AVAILABLE = True
         except sqlite3.OperationalError:
             FTS_AVAILABLE = False
+    # 保留策略：缓存 DB 封顶（失败不阻塞启动，缓存库可随时重建）
+    try:
+        apply_retention()
+    except Exception as e:
+        log.warning("apply_retention failed（缓存库可随时重建，忽略）: %s", e)
 
 
 def _args(args) -> tuple:

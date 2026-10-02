@@ -12,7 +12,7 @@ import re
 
 from app.agents.prompts import RESEARCH_DECOMPOSE_SYS, RESEARCH_SKIM_SYS, RESEARCH_SYNTH_SYS
 from app.config import settings
-from app.core import db, llm, util
+from app.core import db, llm, netguard, util
 from app.ingest import pipeline
 from app.notes import service
 
@@ -113,6 +113,14 @@ def _ingest_papers(papers: list[dict], job_id: str = "") -> list[str]:
     for p in papers:
         try:
             if p.get("pdf_url"):
+                # pdf_url 来自外部 API（S2 等），下载前必须过公网校验（SSRF 护栏）；
+                # 被拒时跳过并记事件，不打断整批入库
+                try:
+                    netguard.assert_public_url(p["pdf_url"])
+                except ValueError:
+                    db.record_event("agent:research", "research-ingest-fail", p.get("external_id", ""),
+                                    {"error": f"private pdf_url refused: {p['pdf_url'][:120]}"})
+                    continue
                 import httpx
 
                 r = httpx.get(p["pdf_url"], timeout=90, follow_redirects=True)

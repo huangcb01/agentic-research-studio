@@ -31,8 +31,9 @@ def _collect(category_id: str) -> tuple[list[dict], list[dict], list[dict]]:
             if s["id"] not in seen:
                 segs.append(s)
                 seen.add(s["id"])
-    srcs = db.q(f"SELECT id, title FROM sources WHERE id IN ({marks})", tuple(sids)) if sids else []
-    notes = db.q(f"SELECT id, title FROM notes WHERE id IN ({marks})", tuple(nids)) if nids else []
+    # 每条查询用自己的占位符串：sids/nids 数量与 cids 不一致，复用 marks 会占位符绑定报错
+    srcs = db.q(f"SELECT id, title FROM sources WHERE id IN ({','.join('?' * len(sids))})", tuple(sids)) if sids else []
+    notes = db.q(f"SELECT id, title FROM notes WHERE id IN ({','.join('?' * len(nids))})", tuple(nids)) if nids else []
     return srcs, notes, segs[:40]
 
 

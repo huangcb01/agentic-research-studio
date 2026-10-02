@@ -9,12 +9,15 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 
 from app.core import db, store, tasks, util
 from app.core.vectors import get_embedder, get_vector_store
 from app.ingest import dedup, parsers
 from app.notes import generator, service
 from app.sync import sidecar
+
+log = logging.getLogger("kb.pipeline")
 
 
 def _detect_stype(filename: str, source_type: str) -> str:
@@ -29,7 +32,7 @@ def _detect_stype(filename: str, source_type: str) -> str:
         return "slides"
     if f.endswith(".pdf"):
         return "paper"
-    return "paper"
+    return "text"  # 未知扩展名按 text 兜底（当 paper 会走 PDF 解析必失败）
 
 
 def prepare(data: bytes, filename: str, source_type: str = "", external_id: str = "", url: str = "") -> dict:
@@ -99,8 +102,8 @@ def _store_title(source_id: str, title: str, authors: str) -> None:
     try:
         vec = get_embedder().embed([f"{title} {authors}"])[0]
         get_vector_store().upsert_titles([{"id": source_id, "vector": [float(x) for x in vec], "title": title}])
-    except Exception:
-        pass
+    except Exception as e:
+        log.warning("title vector persist failed %s: %s", source_id, e)
 
 
 def _classify(source_id: str, note_id: str) -> None:

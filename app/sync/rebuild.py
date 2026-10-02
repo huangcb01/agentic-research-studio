@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 from app.core import db, tasks, util
 from app.core import store as file_store
@@ -10,6 +11,8 @@ from app.core.vectors import get_vector_store
 from app.ingest import pipeline
 from app.notes import service
 from app.sync import sidecar
+
+log = logging.getLogger("kb.sync.rebuild")
 
 
 def rebuild_all(job_id: str = "") -> dict:
@@ -62,8 +65,8 @@ def rebuild_all(job_id: str = "") -> dict:
         try:
             pipeline.reindex_source(s["id"])
             pipeline._store_title(s["id"], s["title"], s["authors"])
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("reindex failed for %s: %s", s["id"], e)
         if job_id and (i % 5 == 0):
             prog(0.2 + 0.5 * (i + 1) / max(1, len(sources)), f"source {i + 1}/{len(sources)}")
 
@@ -85,8 +88,8 @@ def note_file_sync_hook(note_id: str, message: str = "note: save") -> None:
         from app.sync import gitnotes
 
         gitnotes.commit(message)
-    except Exception:
-        pass
+    except Exception as e:
+        log.warning("note git commit failed (%s): %s", note_id, e)
 
 
 def startup_sync() -> dict:

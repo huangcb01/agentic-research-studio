@@ -7,9 +7,12 @@ execute(name, args, ctx) -> (tool_result_str, final_result_or_None)
 from __future__ import annotations
 
 import json
+import logging
 import threading
 
 from app.core import llm
+
+log = logging.getLogger("kb.runtime")
 
 
 def run(
@@ -52,7 +55,13 @@ def run(
         final_result = None
         for i, tc in enumerate(res.tool_calls):
             emit({"type": "tool_call", "turn": turn, "name": tc.name, "args": tc.args})
-            result_str, final_result = execute(tc.name, tc.args, ctx)
+            try:
+                result_str, final_result = execute(tc.name, tc.args, ctx)
+            except Exception as e:
+                # 工具异常回喂模型自愈（可换参数/换策略），不炸掉整个 agent 循环
+                log.warning("tool %s failed: %s", tc.name, e)
+                result_str = json.dumps({"error": f"{tc.name} 执行失败: {e}"}, ensure_ascii=False)
+                final_result = None
             tool_log.append({"name": tc.name, "args": tc.args})
             emit({"type": "tool_result", "name": tc.name})
             messages.append({
