@@ -30,18 +30,24 @@ def _issue(kind: str, target_kind: str, target_id: str, detail: str, severity: s
 
 
 def _reconcile(kind: str, fresh: list[dict]) -> int:
-    """确定性检查对账：本轮未再现的 open 问题标记 fixed，新问题插入。"""
+    """确定性检查对账：消失的 open 标 fixed；已存在的保持 open/ignored（fixed 再现则重开）；新指纹插 open。"""
     ids = [i["id"] for i in fresh]
     for row in db.q("SELECT id FROM lint_issues WHERE kind=? AND status='open'", (kind,)):
         if row["id"] not in ids:
             db.x("UPDATE lint_issues SET status='fixed' WHERE id=?", (row["id"],))
     for i in fresh:
-        db.x(
-            "INSERT OR REPLACE INTO lint_issues(id, kind, severity, target_kind, target_id, detail, payload, status, ts) "
-            "VALUES (?,?,?,?,?,?,?,'open',?)",
-            (i["id"], i["kind"], i["severity"], i["target_kind"], i["target_id"], i["detail"],
-             json.dumps(i["payload"], ensure_ascii=False), util.utcnow()),
-        )
+        existing = db.one("SELECT status FROM lint_issues WHERE id=?", (i["id"],))
+        if existing:
+            status = existing["status"] if existing["status"] in ("open", "ignored") else "open"
+            db.x("UPDATE lint_issues SET status=?, detail=?, ts=? WHERE id=?",
+                 (status, i["detail"], util.utcnow(), i["id"]))
+        else:
+            db.x(
+                "INSERT INTO lint_issues(id, kind, severity, target_kind, target_id, detail, payload, status, ts) "
+                "VALUES (?,?,?,?,?,?,?,'open',?)",
+                (i["id"], i["kind"], i["severity"], i["target_kind"], i["target_id"], i["detail"],
+                 json.dumps(i["payload"], ensure_ascii=False), util.utcnow()),
+            )
     return len(fresh)
 
 
@@ -142,7 +148,11 @@ def check_duplicates() -> list[dict]:
 # ---------------- LLM 检查 ----------------
 
 def _llm_contradictions() -> list[dict]:
-    segs = db.q("SELECT id, source_id, text FROM segments ORDER BY source_id, seq LIMIT 60")
+    segs = db.q(
+        "SELECT s.id, s.source_id, s.text FROM segments s "
+        "JOIN (SELECT source_id, MAX(seq) AS mx FROM segments GROUP BY source_id) m ON m.source_id = s.source_id "
+        "WHERE s.seq > m.mx - 15 ORDER BY s.source_id, s.seq LIMIT 60"
+    )
     if len(segs) < 2:
         return []
     body = "\n".join(f"{s['id']}|{s['text'][:160]}" for s in segs)

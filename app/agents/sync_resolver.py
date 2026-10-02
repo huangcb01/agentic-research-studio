@@ -62,9 +62,11 @@ def merge_docs(base_md: str, ours_md: str, theirs_md: str) -> str:
 
 def _acquire_lock() -> bool:
     lock = gitnotes.repo_dir() / RESOLVING_LOCK
-    if lock.exists():
+    try:
+        with lock.open("x", encoding="utf-8") as f:
+            f.write("1")
+    except FileExistsError:
         return False
-    lock.write_text("1")
     return True
 
 
@@ -86,7 +88,9 @@ def resolve_all() -> list[dict]:
             rel = main.name
             base = gitnotes.base_content(rel)
             merged = merge_docs(base, ours, theirs)
-            main.write_text(merged, encoding="utf-8")
+            tmp = main.with_name(main.name + ".tmp")
+            tmp.write_text(merged, encoding="utf-8")
+            tmp.replace(main)  # 原子替换，避免合并写一半被读到
             conflict.unlink()
             gitnotes.commit(f"sync: resolve conflict {rel}")
             db.record_event("agent:sync-resolver", "conflict-resolved", rel,

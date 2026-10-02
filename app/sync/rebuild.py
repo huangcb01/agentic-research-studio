@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from app.core import db, tasks
+import json
+
+from app.core import db, tasks, util
+from app.core import store as file_store
 from app.core.vectors import get_vector_store
 from app.ingest import pipeline
 from app.notes import service
+from app.sync import sidecar
 
 
 def rebuild_all(job_id: str = "") -> dict:
@@ -27,6 +31,31 @@ def rebuild_all(job_id: str = "") -> dict:
     db.x("DELETE FROM anchors")
     prog(0.2, "重建 segments + 向量")
 
+    # 0) 从 sidecar 重建 sources/source_files（从机空库的关键场景）
+    existing = {r["id"] for r in db.q("SELECT id FROM sources")}
+    restored = 0
+    for s in sidecar.load_all():
+        if s.get("id") in existing:
+            continue
+        try:
+            raw = file_store.resolve(s.get("raw_path") or "")
+        except Exception:
+            continue
+        if not raw.exists():
+            continue
+        db.x(
+            "INSERT OR IGNORE INTO sources(id,type,title,authors,external_id,dedup_key,url,status,meta,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (s["id"], s.get("type", ""), s.get("title", ""), s.get("authors", ""), s.get("external_id", ""),
+             s.get("dedup_key", ""), s.get("url", ""), "ready",
+             json.dumps(s.get("meta") or {}, ensure_ascii=False), s.get("created_at") or db.utcnow()),
+        )
+        db.x(
+            "INSERT OR IGNORE INTO source_files(id,source_id,raw_path,filename,version,ts) VALUES (?,?,?,?,1,?)",
+            (util.new_id("f_"), s["id"], s.get("raw_path", ""), s.get("filename", ""), db.utcnow()),
+        )
+        restored += 1
+        existing.add(s["id"])
+
     # 2) 重新解析所有来源
     sources = db.q("SELECT id, title, authors, status FROM sources")
     for i, s in enumerate(sources):
@@ -47,7 +76,7 @@ def rebuild_all(job_id: str = "") -> dict:
             service.persist_sections(n["id"], doc)
             service.persist_vector(n["id"], doc)
     prog(1.0, "完成")
-    return {"sources": len(sources), "notes": len(notes)}
+    return {"sources": len(sources), "notes": len(notes), "sources_restored": restored}
 
 
 def note_file_sync_hook(note_id: str, message: str = "note: save") -> None:

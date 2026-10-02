@@ -11,6 +11,9 @@ from app.core import db
 
 log = logging.getLogger("kb.tasks")
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kbjob")
+# 长任务（深度研究等）走独立单槽池，避免长时间占满通用 4 槽池导致短任务饥饿
+_long_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kblong")
+_LONG_KINDS = {"research"}
 
 
 def submit(kind: str, fn, *args, agent: str = "", **kwargs) -> str:
@@ -19,7 +22,8 @@ def submit(kind: str, fn, *args, agent: str = "", **kwargs) -> str:
         "INSERT INTO jobs(id, kind, agent, status, progress, log, created_at) VALUES (?,?,?,?,0,'',?)",
         (job_id, kind, agent, "queued", db.utcnow()),
     )
-    _pool.submit(_run, job_id, fn, args, kwargs)
+    pool = _long_pool if kind in _LONG_KINDS else _pool
+    pool.submit(_run, job_id, fn, args, kwargs)
     return job_id
 
 
@@ -49,3 +53,13 @@ def get_job(job_id: str) -> dict | None:
 
 def list_jobs(limit: int = 30) -> list[dict]:
     return db.q("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,))
+
+
+def sweep_stale_jobs() -> int:
+    """把重启前遗留的 queued/running job 标为 failed（进程内队列不落盘）。"""
+    cur = db.get_conn().execute(
+        "UPDATE jobs SET status='failed', log=log || ?, finished_at=? WHERE status IN ('queued','running')",
+        ("\n[interrupted by restart]", db.utcnow()),
+    )
+    db.get_conn().commit()
+    return cur.rowcount or 0

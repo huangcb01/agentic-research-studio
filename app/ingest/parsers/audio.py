@@ -6,25 +6,34 @@
 
 from __future__ import annotations
 
+from app.config import settings
+
 from .base import ParseResult, Segment
 
 _AUDIO_EXT = (".mp3", ".wav", ".m4a", ".flac", ".ogg", ".opus", ".webm", ".mp4")
+_MODEL_CACHE: dict = {}
 
 
 def is_audio(filename: str) -> bool:
     return filename.lower().endswith(_AUDIO_EXT)
 
 
+def _get_model():
+    """进程级模型缓存：按 whisper_model 键复用，避免每次转写重新加载。"""
+    key = settings.whisper_model or "base"
+    if key not in _MODEL_CACHE:
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError as e:
+            raise RuntimeError("音频入库需要本地模型依赖：uv sync --extra local（faster-whisper）") from e
+        _MODEL_CACHE[key] = WhisperModel(key, device="cpu", compute_type="int8")
+    return _MODEL_CACHE[key]
+
+
 def transcribe(data: bytes) -> list[Segment]:
-    try:
-        from faster_whisper import WhisperModel
-    except ImportError as e:
-        raise RuntimeError("音频入库需要本地模型依赖：uv sync --extra local（faster-whisper）") from e
-
-    from app.config import settings
-
-    model = WhisperModel(settings.whisper_model or "base", device="cpu", compute_type="int8")
     import io
+
+    model = _get_model()
 
     segments: list[Segment] = []
     seg_iter, _info = model.transcribe(io.BytesIO(data), vad_filter=True)

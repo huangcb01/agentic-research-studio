@@ -27,6 +27,15 @@ async def lifespan(app: FastAPI):
 
     admin.load_overrides()
     db.init_db()
+    # 迁移后启动维护：回填 notes.source_ids 列 + 清扫重启遗留的 running 任务（失败只记日志，不阻塞启动）
+    try:
+        from app.core import tasks
+        from app.notes import service
+
+        service.backfill_source_ids()
+        tasks.sweep_stale_jobs()
+    except Exception:
+        logging.getLogger("kb").exception("startup maintenance failed")
     # 同步启动：初始化 notes 仓库 + 吸收对端变更 + 消解冲突
     try:
         from app.sync import rebuild as sync_rebuild
@@ -44,12 +53,15 @@ async def lifespan(app: FastAPI):
 
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
+        # 子资源（iframe/下载）无法携带 Authorization 头，允许 ?token= 查询参数兜底
         if (
             settings.auth_enabled
             and request.url.path.startswith("/api")
             and request.url.path != "/api/admin/login"
         ):
             token = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
+            if not token:
+                token = request.query_params.get("token", "")
             if not auth.is_valid_token(token):
                 return JSONResponse({"detail": "unauthorized"}, status_code=401)
         return await call_next(request)

@@ -25,7 +25,7 @@ def _days_ago(n: int) -> str:
 
 def _collect() -> dict:
     week_ago = _days_ago(7)
-    data = {
+    data: dict = {
         "week": _week_label(),
         "new_sources": db.q("SELECT title, authors FROM sources WHERE created_at >= ? ORDER BY created_at", (week_ago,)),
         "new_notes": db.q("SELECT title, type FROM notes WHERE created_at >= ? ORDER BY updated_at", (week_ago,)),

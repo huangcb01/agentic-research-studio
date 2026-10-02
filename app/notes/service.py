@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from app.core import db, paths, util
 from app.core.vectors import get_embedder, get_vector_store
 from app.notes import anchors, sections, versions
@@ -61,8 +63,8 @@ def persist_note(note_id: str, md: str, actor: str) -> str:
     write_note(note_id, md)
     meta, _ = sections.parse_frontmatter(md)
     db.x(
-        "UPDATE notes SET title=?, status='ready', updated_at=? WHERE id=?",
-        (meta.get("title", ""), db.utcnow(), note_id),
+        "UPDATE notes SET title=?, source_ids=?, status='ready', updated_at=? WHERE id=?",
+        (meta.get("title", ""), json.dumps(meta.get("source_ids", []) or [], ensure_ascii=False), db.utcnow(), note_id),
     )
     doc = sections.parse_note(md)
     persist_sections(note_id, doc)
@@ -74,8 +76,8 @@ def persist_note(note_id: str, md: str, actor: str) -> str:
 def create_note(title: str, source_ids: list[str], note_type: str = "note") -> str:
     note_id = util.new_id("n_")
     db.x(
-        "INSERT INTO notes(id, title, md_path, type, category_id, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
-        (note_id, title, note_rel(note_id), note_type, "", "draft", db.utcnow(), db.utcnow()),
+        "INSERT INTO notes(id, title, md_path, type, category_id, source_ids, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (note_id, title, note_rel(note_id), note_type, "", json.dumps(source_ids or [], ensure_ascii=False), "draft", db.utcnow(), db.utcnow()),
     )
     return note_id
 
@@ -94,3 +96,14 @@ def source_ids_of(note_id: str) -> list[str]:
     if not doc:
         return []
     return doc.frontmatter.get("source_ids", []) or []
+
+
+def backfill_source_ids() -> int:
+    """从 frontmatter 文件回填 notes.source_ids 列（migration v6 后的一次性维护）。"""
+    n = 0
+    for row in db.q("SELECT id FROM notes WHERE COALESCE(source_ids, '[]') IN ('', '[]')"):
+        ids = source_ids_of(row["id"])
+        if ids:
+            db.x("UPDATE notes SET source_ids=? WHERE id=?", (json.dumps(ids, ensure_ascii=False), row["id"]))
+            n += 1
+    return n

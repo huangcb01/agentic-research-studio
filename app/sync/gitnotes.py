@@ -25,12 +25,14 @@ def _git(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
 
 
 def _ensure_ident(d: Path) -> None:
-    name = _git("config", "user.name", cwd=d).stdout.strip()
+    # 读写都用 --local：只关心本仓库作用域。若读全局，有全局身份的机器会跳过 local 写入，
+    # 导致两机同步时 notes 仓库审计身份随各机用户不同而不一致。
+    name = _git("config", "--local", "user.name", cwd=d).stdout.strip()
     if not name:
-        _git("config", "user.name", "AKB Agent", cwd=d)
-    email = _git("config", "user.email", cwd=d).stdout.strip()
+        _git("config", "--local", "user.name", "AKB Agent", cwd=d)
+    email = _git("config", "--local", "user.email", cwd=d).stdout.strip()
     if not email:
-        _git("config", "user.email", "akb@local", cwd=d)
+        _git("config", "--local", "user.email", "akb@local", cwd=d)
 
 
 def init() -> Path:
@@ -109,7 +111,7 @@ def revert_file(rel: str, commits: int = 1) -> bool:
     return ok
 
 
-def last_commit_hash(rel: str = "") -> str:
+def last_commit_hash() -> str:
     init()
     r = _git("rev-parse", "HEAD")
     return r.stdout.strip() if r.returncode == 0 else ""

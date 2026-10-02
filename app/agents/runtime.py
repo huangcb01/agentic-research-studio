@@ -7,6 +7,7 @@ execute(name, args, ctx) -> (tool_result_str, final_result_or_None)
 from __future__ import annotations
 
 import json
+import threading
 
 from app.core import llm
 
@@ -17,12 +18,13 @@ def run(
     tools: list[dict],
     execute,
     max_turns: int = 12,
+    cancel: threading.Event | None = None,
     on_event=None,
     ctx: dict | None = None,
     temperature: float = 0.2,
 ) -> dict:
     ctx = ctx or {}
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    messages: list[dict] = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     tool_log: list[dict] = []
 
     def emit(ev: dict) -> None:
@@ -30,6 +32,8 @@ def run(
             on_event(ev)
 
     for turn in range(max_turns):
+        if cancel is not None and cancel.is_set():
+            return {"answer": "", "steps": tool_log, "truncated": True, "cancelled": True}
         res = llm.get_strong().chat(messages, tools=tools, temperature=temperature)
         if not res.tool_calls:
             final = {"answer": (res.content or "").strip(), "steps": tool_log, "truncated": False}

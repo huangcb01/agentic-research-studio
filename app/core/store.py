@@ -32,11 +32,13 @@ def save_file(path: str | Path, filename: str) -> tuple[str, bool]:
 
 
 def resolve(rel_path: str) -> Path:
-    """把 data/ 相对路径解析为绝对路径（防穿越）。"""
+    """把 data/ 相对路径解析为绝对路径（防穿越）。不存在的目录自动创建（与 paths._ensure 一致；文件路径不受影响）。"""
     base = Path(settings.data_dir).resolve()
     p = (base / rel_path).resolve()
-    if not str(p).startswith(str(base)):
+    if not p.is_relative_to(base):
         raise ValueError(f"path escapes data dir: {rel_path}")
+    if not p.exists():
+        p.mkdir(parents=True, exist_ok=True)
     return p
 
 

@@ -8,7 +8,7 @@ from app.agents.prompts import TLDR_SYS, WHY_YOU_SYS
 from app.config import settings
 from app.core import db, llm, tasks, util
 from app.discovery import profile
-from app.discovery.sources import fetch_all
+from app.discovery import sources as srcs
 
 
 def _tokens(t: str) -> list[str]:
@@ -71,7 +71,7 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
     if papers is None:
         prog(0.2, "抓取 arXiv")
         try:
-            papers = fetch_all(settings.arxiv_categories, settings.arxiv_daily_limit)
+            papers = srcs.fetch_all(settings.arxiv_categories, settings.arxiv_daily_limit)
         except Exception as e:
             db.x("INSERT INTO digest_runs(id, ts, count, profile_version, log) VALUES (?,?,?,?,?)",
                  (util.new_id("run_"), util.utcnow(), 0, prof["version"], f"fetch failed: {e}"))
@@ -92,7 +92,7 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
              util.dumps({"tldr": tldr, "why_you": why}), "", "{}", util.utcnow()),
         )
     db.x("INSERT INTO digest_runs(id, ts, count, profile_version, log) VALUES (?,?,?,?,?)",
-         (run_id, util.utcnow(), len(top), prof["version"], ""))
+         (run_id, util.utcnow(), len(top), prof["version"], "; ".join(srcs.LAST_SOURCE_FAILURES)))
     prog(0.95, "推送")
     if top:
         try:

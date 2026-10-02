@@ -7,7 +7,6 @@ from .base import ParseResult, Segment  # noqa: F401
 
 _EXT = {
     ".pdf": "pdf",
-    ".ppt": "pptx",
     ".pptx": "pptx",
     ".md": "text",
     ".markdown": "text",
@@ -26,9 +25,6 @@ _EXT = {
 def detect_type(filename: str, source_type: str = "") -> str:
     if audio.is_audio(filename):
         return "audio"
-    if source_type in {"pdf", "pptx", "text", "slides", "paper"}:
-        # 显式类型优先，但按扩展名兜底到具体解析器
-        pass
     for ext, t in _EXT.items():
         if filename.lower().endswith(ext):
             return t
@@ -40,6 +36,8 @@ def detect_type(filename: str, source_type: str = "") -> str:
 
 
 def parse(data: bytes, filename: str, source_type: str = "") -> ParseResult:
+    if filename.lower().endswith(".ppt"):
+        raise RuntimeError("不支持旧版 .ppt 二进制格式，请先转换为 .pptx 再上传")
     t = detect_type(filename, source_type)
     if t == "pdf":
         return pdf.parse_pdf(data)

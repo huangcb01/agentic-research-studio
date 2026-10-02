@@ -16,8 +16,9 @@ def parse_atom(xml_text: str) -> list[dict]:
     out = []
     for e in root.findall("a:entry", _NS):
         raw_id = e.findtext("a:id", default="", namespaces=_NS) or ""
-        m = re.search(r"abs/([^v]+(?:\.\d+)?)(v\d+)?", raw_id)
+        m = re.search(r"abs/([^v]+(?:\.\d+)?)(v(\d+))?", raw_id)
         aid = m.group(1) if m else raw_id
+        latest_version = int(m.group(3)) if (m and m.group(3)) else 1
         title = " ".join((e.findtext("a:title", default="", namespaces=_NS) or "").split())
         summary = " ".join((e.findtext("a:summary", default="", namespaces=_NS) or "").split())
         authors = "; ".join(
@@ -29,6 +30,7 @@ def parse_atom(xml_text: str) -> list[dict]:
             "external_id": aid, "title": title, "authors": authors, "abstract": summary,
             "url": f"https://arxiv.org/abs/{aid}", "pdf_url": f"https://arxiv.org/pdf/{aid}",
             "published": published, "venue": "arXiv", "category": primary,
+            "latest_version": latest_version,
         })
     return out
 
@@ -65,8 +67,7 @@ def version_info(arxiv_id: str) -> dict:
     if not entries:
         return {}
     e = entries[0]
-    m = re.search(r"v(\d+)", e["url"])
-    return {"external_id": e["external_id"], "latest_version": int(m.group(1)) if m else 1,
+    return {"external_id": e["external_id"], "latest_version": int(e.get("latest_version") or 1),
             "published": e["published"], "title": e["title"]}
 
 

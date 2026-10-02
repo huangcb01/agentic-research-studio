@@ -11,11 +11,13 @@ from app.core import db, llm, util
 
 def _collect(category_id: str) -> tuple[list[dict], list[dict], list[dict]]:
     """收集分类（含子分类）下的来源、笔记与片段。"""
-    cids = [category_id]
-    work = [category_id]
+    cids, work, visited = [category_id], [category_id], {category_id}
     while work:
         cur = work.pop()
         for k in db.q("SELECT id FROM categories WHERE parent_id=?", (cur,)):
+            if k["id"] in visited:
+                continue
+            visited.add(k["id"])
             cids.append(k["id"])
             work.append(k["id"])
     marks = ",".join("?" * len(cids))

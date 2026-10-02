@@ -1,0 +1,40 @@
+"""来源元数据 sidecar：写入同步目录 state/sources/，供从机空库经 rebuild-index 重建 sources 表。"""
+from __future__ import annotations
+
+import json
+
+from app.core import paths
+
+_FIELDS = ("id", "type", "title", "authors", "external_id", "dedup_key", "url", "created_at", "meta")
+
+
+def _dir():
+    d = paths.state_dir() / "sources"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def write_source(row: dict, filename: str, raw_path: str) -> None:
+    payload = {k: row.get(k, "") for k in _FIELDS}
+    payload["filename"] = filename
+    payload["raw_path"] = raw_path
+    p = _dir() / f"{row['id']}.json"
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(p)
+
+
+def delete_source(source_id: str) -> None:
+    p = _dir() / f"{source_id}.json"
+    if p.exists():
+        p.unlink()
+
+
+def load_all() -> list[dict]:
+    out = []
+    for p in sorted(_dir().glob("*.json")):
+        try:
+            out.append(json.loads(p.read_text(encoding="utf-8")))
+        except Exception:
+            continue
+    return out

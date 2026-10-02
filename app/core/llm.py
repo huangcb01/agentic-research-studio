@@ -8,12 +8,16 @@ Mock 依据系统提示中的 "# agent: NAME" 标记返回确定性输出，
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
 from dataclasses import dataclass, field
 
 import httpx
 
 from app.config import settings
+
+log = logging.getLogger("kb.llm")
 
 
 @dataclass
@@ -57,15 +61,33 @@ class LLM:
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
-        resp = httpx.post(
-            f"{self.base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            json=body,
-            timeout=300,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        msg = data["choices"][0]["message"]
+        # 最多 3 次尝试：5xx / 网络层瞬时错误按 1.5s 递增退避重试；4xx 客户端错误直接抛出
+        url = f"{self.base_url}/chat/completions"
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        resp: httpx.Response | None = None
+        for attempt in range(3):
+            try:
+                resp = httpx.post(url, headers=headers, json=body, timeout=300)
+                resp.raise_for_status()
+                break
+            except httpx.HTTPStatusError as e:
+                if (e.response.status_code if e.response is not None else 0) >= 500 and attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise
+            except httpx.TransportError:
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise
+        if resp is None:  # 不可达：循环内要么 break 要么 raise
+            raise RuntimeError("LLM 请求失败")
+        try:
+            data = resp.json()
+            msg = data["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError) as e:
+            log.error("llm malformed response: %s", (resp.text or "")[:300])
+            raise RuntimeError("LLM 返回了无法解析的响应") from e
         tcs = []
         for tc in msg.get("tool_calls") or []:
             fn = tc.get("function", {})
@@ -102,7 +124,7 @@ class MockLLM:
         user = _last_user(messages)
 
         def has_tool(name: str) -> bool:
-            return bool(tools) and any(t.get("function", {}).get("name") == name for t in tools)
+            return bool(tools) and any(t.get("function", {}).get("name") == name for t in (tools or []))
 
         if agent == "NOTE_WRITER":
             return LLMResult(content=_mock_note(user))
@@ -160,8 +182,8 @@ def _mock_note(user: str) -> str:
     bullets = "\n".join(
         f"- 要点 {i+1}：{t.strip()[:120]} `[[@src:{sid}#{seq}]]`" for i, (seq, sid, t) in enumerate(segs[:8])
     ) or "- （mock）未提供源片段"
-    title = re.search(r"TITLE:\s*(.+)", user)
-    title = title.group(1).strip() if title else "笔记（mock）"
+    tm = re.search(r"TITLE:\s*(.+)", user)
+    title = tm.group(1).strip() if tm else "笔记（mock）"
     terms = (
         "| 术语 | 说明 |\n|---|---|\n"
         + "\n".join(f"| {t.strip()[:40]} | （mock 释义） |" for _, _, t in segs[:3])

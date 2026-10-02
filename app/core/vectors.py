@@ -31,6 +31,10 @@ def _normalize(vec: list[float]) -> list[float]:
 class Embedder:
     """嵌入接口：文本 → 归一化向量。"""
 
+    @property
+    def dim(self) -> int:
+        raise NotImplementedError  # 子类必须提供具体维度（类属性或 property 均可）
+
     def embed(self, texts: list[str]) -> list[list[float]]:
         raise NotImplementedError
 
@@ -204,7 +208,8 @@ class VectorStore:
 
     def _tables(self) -> list[str]:
         if hasattr(self.db, "list_tables"):
-            return list(self.db.list_tables())
+            # lancedb 0.39: list_tables() 返回 ListTablesResponse 模型，表名在 .tables 属性上（直接迭代模型得到字段元组而非表名）
+            return list(self.db.list_tables().tables)
         return list(self.db.table_names())
 
     def has_table(self, name: str) -> bool:
@@ -213,7 +218,8 @@ class VectorStore:
     def table_ids(self, name: str) -> set[str]:
         if name not in self._tables():
             return set()
-        return {r["id"] for r in self.db.open_table(name).to_list()}
+        # lancedb 0.39: LanceTable.to_list() 已移除，改用 to_arrow().to_pylist()
+        return {r["id"] for r in self.db.open_table(name).to_arrow().to_pylist()}
 
     def _table(self, name: str):
         if name in self._tables():
@@ -285,7 +291,7 @@ class VectorStore:
         self._replace(self._ensure_kv_table("notes"), rows)
 
     def delete_notes(self, ids: list[str]) -> None:
-        if not ids:
+        if not ids or "notes" not in self._tables():
             return
         t = self.db.open_table("notes")
         t.delete(f"id IN ({','.join(repr(i) for i in ids)})")

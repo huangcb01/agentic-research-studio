@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 
@@ -15,14 +16,40 @@ from app.notes import bibtex
 
 router = APIRouter()
 
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+
 
 def _submit(source_id: str, parsed) -> str:
     return tasks.submit("ingest", pipeline.run_ingest, source_id, parsed, agent="ingest")
 
 
+def _assert_public_url(url: str) -> None:
+    """拒绝内网/环回/链路本地/保留地址（防 SSRF）。注意：DNS 解析后校验，仍有 rebinding 残余风险。"""
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    u = urlparse(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise HTTPException(400, "only http(s) URLs are supported")
+    host = u.hostname
+    try:
+        infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80))
+    except socket.gaierror as e:
+        raise HTTPException(400, f"host not resolvable: {host}") from e
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+            raise HTTPException(400, f"refusing to fetch non-public address: {host}")
+
+
 @router.post("/upload")
 async def upload(file: UploadFile = File(...), source_type: str = Form(""), external_id: str = Form("")):
-    data = await file.read()
+    data = b""
+    while chunk := await file.read(1024 * 1024):
+        data += chunk
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f"file too large (limit {MAX_UPLOAD_BYTES // 1024 // 1024}MB)")
     if not data:
         raise HTTPException(400, "empty file")
     try:
@@ -40,6 +67,7 @@ def add_url(body: dict):
     url = (body.get("url") or "").strip()
     if not url:
         raise HTTPException(400, "url required")
+    _assert_public_url(url)
     try:
         r = httpx.get(url, timeout=60, follow_redirects=True)
         r.raise_for_status()
@@ -110,15 +138,12 @@ def list_sources(q: str = "", category_id: str = "", limit: int = 200, offset: i
 
 
 def _note_for_source(source_id: str) -> dict | None:
-    from app.notes import service
-
-    for n in db.q("SELECT id, title, md_path FROM notes"):
-        try:
-            if source_id in service.source_ids_of(n["id"]):
-                return {"id": n["id"], "title": n["title"]}
-        except Exception:
-            continue
-    return None
+    """单条 SQL 经 notes.source_ids 列（json_each）取最近更新的笔记，替代逐笔记读文件解析。"""
+    return db.one(
+        "SELECT n.id, n.title, n.status FROM notes n, json_each(COALESCE(NULLIF(n.source_ids, ''), '[]')) je "
+        "WHERE je.value = ? ORDER BY n.updated_at DESC LIMIT 1",
+        (source_id,),
+    )
 
 
 def _seg_count(source_id: str) -> int:
@@ -137,11 +162,6 @@ def get_source(source_id: str):
     return r
 
 
-@router.get("/{source_id}/segments")
-def get_segments(source_id: str, limit: int = 500, offset: int = 0):
-    return {"segments": db.q("SELECT * FROM segments WHERE source_id=? ORDER BY seq LIMIT ? OFFSET ?", (source_id, limit, offset))}
-
-
 @router.get("/{source_id}/bibtex")
 def get_bibtex(source_id: str, refresh: bool = False):
     if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
@@ -149,26 +169,65 @@ def get_bibtex(source_id: str, refresh: bool = False):
     return {"bibtex": bibtex.resolve(source_id, refresh=refresh)}
 
 
+@router.get("/{source_id}/segments")
+def get_segments(source_id: str, limit: int = 500, offset: int = 0):
+    return {"segments": db.q("SELECT * FROM segments WHERE source_id=? ORDER BY seq LIMIT ? OFFSET ?", (source_id, limit, offset))}
+
+
+@router.put("/{source_id}/segments/{seq}")
+def edit_segment(source_id: str, seq: int, body: dict):
+    """逐段纠错：修改解析出的片段文本并重嵌入向量。"""
+    if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
+        raise HTTPException(404, "source not found")
+    seg = db.one("SELECT * FROM segments WHERE source_id=? AND seq=?", (source_id, seq))
+    if not seg:
+        raise HTTPException(404, "segment not found")
+    text = (body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "text required")
+    db.x("UPDATE segments SET text=?, hash=? WHERE id=?", (text, hashlib.sha256(text.encode()).hexdigest()[:16], seg["id"]))
+    try:
+        from app.core.vectors import get_embedder, get_vector_store
+
+        vec = get_embedder().embed([text])[0]
+        get_vector_store().upsert_segments(
+            [{"id": seg["id"], "vector": [float(x) for x in vec], "source_id": source_id, "seq": seq}]
+        )
+    except Exception:
+        pass
+    db.record_event("user", "segment-edited", source_id, {"seq": seq})
+    return {"ok": True, "segment_id": seg["id"]}
+
+
 @router.get("/{source_id}/file")
-def get_file(source_id: str):
+def get_file(source_id: str, inline: bool = False):
     f = db.one("SELECT raw_path, filename FROM source_files WHERE source_id=? ORDER BY version DESC LIMIT 1", (source_id,))
     if not f:
         raise HTTPException(404, "no file")
     p = store.resolve(f["raw_path"])
     if not p.exists():
         raise HTTPException(410, "raw file missing (re-upload or resync)")
+    if inline:
+        mt = "application/pdf" if (f["filename"] or "").lower().endswith(".pdf") else None
+        return FileResponse(str(p), media_type=mt)
     return FileResponse(str(p), filename=f["filename"])
 
 
 @router.post("/{source_id}/merge")
 def merge(source_id: str, body: dict):
     """把 duplicate_of 的片段并入本来源（去重合并）。"""
-    target = body.get("duplicate_of")
-    src, dst = db.one("SELECT id FROM sources WHERE id=?", (source_id,)), db.one("SELECT id FROM sources WHERE id=?", (target or ""))
+    target = str(body.get("duplicate_of") or "")
+    src, dst = db.one("SELECT id FROM sources WHERE id=?", (source_id,)), db.one("SELECT id FROM sources WHERE id=?", (target,))
     if not src or not dst or src["id"] == dst["id"]:
         raise HTTPException(400, "invalid merge")
     n = pipeline.reindex_source(dst["id"])
     db.x("DELETE FROM sources WHERE id=?", (src["id"],))
+    try:
+        from app.sync import sidecar
+
+        sidecar.delete_source(src["id"])
+    except Exception:
+        pass
     db.record_event("user", "merge-sources", dst["id"], {"merged": src["id"], "segments": n})
     return {"merged_into": dst["id"], "reindexed": n}
 
@@ -253,8 +312,15 @@ def delete_source(source_id: str):
     from app.core.vectors import get_vector_store
 
     vs = get_vector_store()
-    vs.delete_segments([util.seg_id(source_id, i) for i in range(20000)])
+    seg_ids = [r["id"] for r in db.q("SELECT id FROM segments WHERE source_id=?", (source_id,))]
+    vs.delete_segments(seg_ids)
     vs.delete_titles([source_id])
     db.x("DELETE FROM sources WHERE id=?", (source_id,))
+    try:
+        from app.sync import sidecar
+
+        sidecar.delete_source(source_id)
+    except Exception:
+        pass
     db.record_event("user", "source-deleted", source_id)
     return {"deleted": source_id}

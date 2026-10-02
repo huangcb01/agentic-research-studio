@@ -300,6 +300,8 @@ ALTER TABLE pdf_highlights ADD COLUMN seq INTEGER DEFAULT -1;
 CREATE INDEX IF NOT EXISTS idx_highlights_source ON pdf_highlights(source_id);
 """,
     ),
+    # source_ids 落列：文件 frontmatter 仍是事实来源，列是可重建缓存（回填见 notes/service.backfill_source_ids）
+    (6, "ALTER TABLE notes ADD COLUMN source_ids TEXT DEFAULT '[]';"),
 ]
 
 FTS_AVAILABLE = True

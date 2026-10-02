@@ -33,10 +33,10 @@ def search(query: str, k: int = 8, scope: dict | None = None) -> list[dict]:
             cand[h["id"]] = h
     except Exception:
         pass
-    for row in db.fts_search_segments(query, limit=k * 3):
-        if allow and row["source_id"] not in allow:
+    for frow in db.fts_search_segments(query, limit=k * 3):
+        if allow and frow["source_id"] not in allow:
             continue
-        cand.setdefault(row["id"], row)
+        cand.setdefault(frow["id"], frow)
 
     docs = []
     for sid in list(cand):

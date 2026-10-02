@@ -68,18 +68,3 @@ def parse_pdf(data: bytes) -> ParseResult:
         if m:
             authors = m.group(1).strip()
     return ParseResult(title=title or "未命名 PDF", authors=authors, segments=segments, meta={"pages": n_pages})
-
-
-def export_page_image(data: bytes, page_no: int) -> bytes | None:
-    """渲染指定页为 PNG（PDF 阅读器 / 图理解用）。"""
-
-    import fitz
-
-    doc = fitz.open(stream=data, filetype="pdf")
-    if page_no < 1 or page_no > len(doc):
-        doc.close()
-        return None
-    pix = doc[page_no - 1].get_pixmap(dpi=110)
-    img = pix.tobytes("png")
-    doc.close()
-    return img

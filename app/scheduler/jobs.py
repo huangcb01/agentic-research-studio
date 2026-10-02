@@ -57,7 +57,8 @@ def start() -> BackgroundScheduler | None:
     global _s
     if not settings.is_primary or _s is not None:
         return _s
-    _s = BackgroundScheduler(timezone="UTC")
+    # cron 表达式按机器本地时区解释（个人本地工具，设时间符合直觉）
+    _s = BackgroundScheduler()
     _s.add_job(_radar, CronTrigger.from_crontab(settings.radar_cron), id="radar", replace_existing=True)
     _s.add_job(_weekly, CronTrigger.from_crontab(settings.weekly_cron), id="weekly", replace_existing=True)
     _s.add_job(_lint, CronTrigger.from_crontab(settings.lint_cron), id="lint", replace_existing=True)

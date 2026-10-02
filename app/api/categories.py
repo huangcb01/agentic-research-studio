@@ -10,6 +10,18 @@ from app.core import db
 router = APIRouter()
 
 
+def _collect_subtree(cid: str) -> set[str]:
+    """cid 自身 + 全部子孙分类（树很小，BFS 足够）。"""
+    out, work = {cid}, [cid]
+    while work:
+        cur = work.pop()
+        for k in db.q("SELECT id FROM categories WHERE parent_id=?", (cur,)):
+            if k["id"] not in out:
+                out.add(k["id"])
+                work.append(k["id"])
+    return out
+
+
 @router.get("/tree")
 def get_tree():
     cats = db.q("SELECT * FROM categories ORDER BY name")
@@ -56,7 +68,10 @@ def rename(cid: str, body: dict):
 
 @router.post("/{cid}/move")
 def move(cid: str, body: dict):
-    db.x("UPDATE categories SET parent_id=? WHERE id=?", (body.get("parent_id", ""), cid))
+    parent = body.get("parent_id", "")
+    if parent and parent in _collect_subtree(cid):
+        raise HTTPException(400, "不能把分类移到自身或其子孙下")
+    db.x("UPDATE categories SET parent_id=? WHERE id=?", (parent, cid))
     return {"ok": True}
 
 
@@ -65,6 +80,8 @@ def merge(cid: str, body: dict):
     into = body.get("into")
     if not into or into == cid:
         raise HTTPException(400, "invalid into")
+    if into in _collect_subtree(cid):
+        raise HTTPException(400, "不能合并到自身或其子孙")
     db.x("UPDATE categories SET parent_id=? WHERE parent_id=?", (into, cid))
     db.x("UPDATE category_items SET category_id=? WHERE category_id=?", (into, cid))
     db.x("UPDATE notes SET category_id=? WHERE category_id=?", (into, cid))

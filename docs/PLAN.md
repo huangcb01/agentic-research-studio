@@ -1,7 +1,7 @@
 # Agentic Knowledge Base — 功能规划与实现方案
 
-**版本**：v1.0 定稿（2026-10-02）
-**状态**：M0–M5（MVP）+ P1 + P2 全部落地（48 测试全绿，ruff 干净）；里程碑与实现状态见第 6 节。
+**版本**：v1.2（2026-10-02）
+**状态**：M0–M5（MVP）+ P1 + P2 全部落地 + 独立审查修复批次；里程碑与实现状态见第 6 节，变更见第 10 节。
 
 ---
 
@@ -57,7 +57,7 @@
 
 ### P2——已全部落地 ✅
 
-1. ✅ PDF 阅读器 + 划词高亮（片段级高亮 `pdf_highlights`，可挂笔记 note_id 作人工锚点，来源页逐段操作）+ **划词翻译**（`/api/sources/translate`，glossary 术语缓存保证全库译法一致）
+1. ✅ 原件内联查看（浏览器原生渲染：iframe 内联原件，支持片段 → 页码 `#page` 跳转，非自研阅读器）+ 划词高亮（片段级高亮 `pdf_highlights`，可挂笔记 note_id 作人工锚点，来源页逐段操作）+ **划词翻译**（`/api/sources/translate`，glossary 术语缓存保证全库译法一致）
 2. ✅ 雷达多源扩展（OpenReview / bioRxiv，`radar_sources` 配置化，单源失败不阻塞）+ 忽略规则（`radar_ignore_globs`，glob 匹配标题/作者）
 3. ✅ arXiv 版本跟踪（`versiontrack` 定时 + 入库时记录版本；新版 → 推荐流提醒 + agent 变更 diff 摘要 + 雷达页「版本更新」面板）
 4. ✅ 全局型问答（`/api/qa/global`：分类树 map-reduce 库级综合 + 引用硬校验；前端「全局综合」模式）
@@ -294,6 +294,7 @@ agentic-knowledge-base/
 
 ## 10. 变更记录
 
+- **v1.2（2026-10-02）独立审查修复批次**：P0 安全 3 项（MCP 路径穿越 / SSRF+上传上限 / store 前缀）/ P1 功能 5 项（arXiv 版本 / bibtex note_ids / compose 默认认证 / lint 忽略保持 / 分类环检测）/ P2 可靠性 12 项 / P3 可维护性（app.js 拆分、mypy 清零、whisper 缓存、死代码、tasks 长任务池）/ P4 一致性（PDF 原件内联查看、片段逐段纠错、sidecar + rebuild 从机闭环、同步边界文档）；逐项判定见 `docs/bug-20261002-review-fixes.md`。
 - **v1.1（2026-10-02）MVP + P1 + P2 全部落地**：M0–M5（入库/笔记/分类/问答/雷达/BibTeX/双机同步/前端 SPA）之上完成 P1（MCP、Deep Research、周报、编译视图、深度档位、lint 体检、音频入库、PPT VLM 图注）与 P2（高亮+划词翻译、雷达多源+忽略规则、arXiv 版本跟踪、全局问答、Syncthing 启动器、飞书/邮件推送）。新增迁移 v4/v5；前端新增体检/深度研究视图、分类编译、全局问答、高亮/翻译、版本更新面板；`tests/test_p1p2.py` 18 例全离线通过，共 48 例全绿。
 - **v1.0（2026-10-02）定稿**：确认新建 local-first Web 应用、混合模型、应用内推送起步；新增 BibTeX 导出；确认外部 Syncthing + notes git + agent 冲突合并；Windows/Linux 双平台；功能清单增删（+segment 纠错、+MCP、+Deep Research 自研、+重复合并 M1、+矛盾检测入 lint、+PDF 划词翻译、+周回顾、+多源雷达、+版本跟踪；−文件夹监听、−播客）；**检索工具化（D7）**；**Deep Research 框架内重实现（D8）**。
 - 调研依据（2026-10 时点）：Khoj 37.5k★/AGPL、Open Notebook ~27k★/MIT、RAGFlow 40k+★/Apache-2.0（2026-08 Knowledge Compilation）、QAnything 14.2k★/AGPL、PaperQA2 9.3k★/Apache-2.0、PaperFlow 168★/MIT（2026-05）、zotero-arxiv-daily 6k★/AGPL、claude-obsidian 15.3k★/MIT。结论：无单一项目覆盖全部四条要求，故新建。

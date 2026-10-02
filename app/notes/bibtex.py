@@ -21,7 +21,7 @@ def _arxiv(arxiv_id: str) -> dict:
 
     r = _get(f"https://export.arxiv.org/api/query?id_list={arxiv_id}")
     ns = {"a": "http://www.w3.org/2005/Atom"}
-    e = r.text and ET.fromstring(r.text).find("a:entry", ns)
+    e = ET.fromstring(r.text).find("a:entry", ns) if r.text else None
     if e is None:
         return {}
     title = " ".join((e.findtext("a:title", default="", namespaces=ns) or "").split())
@@ -97,8 +97,9 @@ def to_bibtex(fields: dict, source: dict) -> str:
     clean = {k: v for k, v in fields.items() if v and k in allowed}
     if etype == "article" and not clean.get("journal"):
         clean["journal"] = fields.get("venue") or "arXiv preprint"
-    if fields.get("external_id") and not fields.get("external_id").lower().startswith("10."):
-        clean["eprint"] = fields["external_id"]
+    ext = fields.get("external_id") or ""
+    if ext and not ext.lower().startswith("10."):
+        clean["eprint"] = ext
         clean["archivePrefix"] = "arXiv"
     clean = {k: v for k, v in clean.items() if v}
     try:
@@ -112,11 +113,23 @@ def to_bibtex(fields: dict, source: dict) -> str:
 
 
 def resolve(source_id: str, refresh: bool = False) -> str:
-    """取缓存或（re）生成 BibTeX 并写 bibliography 表。"""
+    """取缓存或（re）生成 BibTeX 并写 bibliography 表。
+
+    refresh=True：manual/verified（人工编辑）条目不被重抓覆盖；否则删除旧行后重新生成
+    （upsert 语义，行数恒定，避免无界增长）。
+    """
     if not refresh:
         row = db.one("SELECT fields, entry_type, bib_key, status FROM bibliography WHERE source_id=? ORDER BY updated_at DESC LIMIT 1", (source_id,))
         if row and row["status"] in {"auto", "verified", "manual"}:
             return _render_cached(row)
+    else:
+        row = db.one(
+            "SELECT fields, entry_type, bib_key, status FROM bibliography WHERE source_id=? AND status IN ('manual','verified') LIMIT 1",
+            (source_id,),
+        )
+        if row:
+            return _render_cached(row)
+        db.x("DELETE FROM bibliography WHERE source_id=?", (source_id,))
     source = db.one("SELECT * FROM sources WHERE id=?", (source_id,))
     if not source:
         return ""
@@ -168,6 +181,7 @@ def export(scope: dict | None = None) -> str:
             )
             args.append(scope["category_id"])
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
-    rows = db.q(f"SELECT id FROM sources{where}", tuple(args))
+    # 外层表须带别名 s：各条件均引用 s.id（json_each 子查询本身不变）
+    rows = db.q(f"SELECT s.id FROM sources s{where}", tuple(args))
     parts = [resolve(r["id"]) for r in rows]
     return "\n\n".join(p for p in parts if p).strip() + ("\n" if rows else "")

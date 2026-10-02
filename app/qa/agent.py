@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 
 from app.agents.prompts import GLOBAL_QA_SYS, QA_AGENT_SYS
 from app.agents.runtime import run
@@ -86,16 +87,19 @@ def _execute(name: str, args: dict, ctx: dict) -> tuple[str, dict | None]:
     return json.dumps({"error": f"unknown tool {name}"}), None
 
 
-def ask(question: str, scope: dict | None = None, max_turns: int = 8, on_event=None) -> dict:
+def ask(question: str, scope: dict | None = None, max_turns: int = 8, on_event=None,
+        cancel: threading.Event | None = None) -> dict:
     allow = retrieval.scope_source_ids(scope)
     cond = (" WHERE id IN (%s)" % ",".join("?" * len(allow))) if allow else ""
-    n_sources = db.one(f"SELECT COUNT(*) c FROM sources{cond}", tuple(allow) if allow else ())["c"]
+    cnt_row = db.one(f"SELECT COUNT(*) c FROM sources{cond}", tuple(allow) if allow else ())
+    n_sources = cnt_row["c"] if cnt_row else 0
     user = f"QUESTION: {question}\n（范围内来源数：{n_sources}。请先 search 再 answer。）"
     return run(QA_AGENT_SYS, user, TOOLS, _execute, max_turns=max_turns, on_event=on_event,
-               ctx={"scope": scope or {}})
+               ctx={"scope": scope or {}}, cancel=cancel)
 
 
-def global_ask(question: str, on_event=None, max_turns: int = 16) -> dict:
+def global_ask(question: str, on_event=None, max_turns: int = 16,
+               cancel: threading.Event | None = None) -> dict:
     """全局型问答（库级综合）：分类树 map（每类取相关片段）→ reduce（GLOBAL_QA 综合 + 引用硬校验）。"""
     steps: list[dict] = []
 
@@ -106,6 +110,8 @@ def global_ask(question: str, on_event=None, max_turns: int = 16) -> dict:
     pool: dict[str, dict] = {}
     cats = db.q("SELECT id, name FROM categories ORDER BY name LIMIT 10")
     for c in cats:
+        if cancel is not None and cancel.is_set():
+            break
         scope = {"category_id": c["id"]}
         allow = retrieval.scope_source_ids(scope)
         if not allow:
@@ -121,6 +127,10 @@ def global_ask(question: str, on_event=None, max_turns: int = 16) -> dict:
         steps.append({"name": "map:category", "args": {"category": c["name"], "hits": len(hits)}})
         emit({"type": "tool_call", "turn": 0, "name": "map:category", "args": {"category": c["name"]}})
         emit({"type": "tool_result", "name": "map:category"})
+    if cancel is not None and cancel.is_set():
+        # 已取消（客户端断开等）：不再做全库兜底与 reduce，保留已完成的 map 步骤
+        steps.append({"name": "cancelled", "args": {}})
+        return {"answer": "", "citations": [], "steps": steps, "truncated": True, "cancelled": True}
     if not pool:
         # 无分类树（或分类下无内容）→ 全库检索兜底
         try:

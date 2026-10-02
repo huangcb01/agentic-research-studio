@@ -42,10 +42,14 @@ def _tool_list_sources(args: dict):
 
 
 def _tool_read_note(args: dict):
+    from app.core import db
     from app.notes import service
 
-    md = service.read_note(args.get("note_id", ""))
-    return _text(md if md else {"error": "note not found"})
+    # 先查 DB 校验 note_id，防止伪造的相对路径（如 ../../x）触发路径穿越
+    note_id = args.get("note_id", "")
+    if not db.one("SELECT id FROM notes WHERE id=?", (note_id,)):
+        return _text({"error": "note not found"})
+    return _text(service.read_note(note_id) or {"error": "note file missing"})
 
 
 def _tool_read_segment(args: dict):

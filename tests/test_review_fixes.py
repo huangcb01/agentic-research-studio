@@ -144,7 +144,7 @@ def test_bibtex_export_by_note_ids():
 def test_list_notes_source_ids(client):
     out = _ingest("# 列表\n\n内容。\n")
     notes = client.get("/api/notes").json()["notes"]
-    row = [n for n in notes if n["id"] == out["note_id"]][0]
+    row = next(n for n in notes if n["id"] == out["note_id"])
     assert row["source_ids"] == [out["source_id"]]
 
 
@@ -251,11 +251,11 @@ def test_scheduler_uses_local_timezone():
 
 
 def test_prepare_parse_failure_cleans_raw():
-    from app.ingest import pipeline
     from app.core import store
+    from app.ingest import pipeline
 
     before = {str(p) for p in store.raw_root().rglob("*") if p.is_file()}
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017  # 解析失败可能抛任意解析器异常
         pipeline.prepare(b"this is not a real pptx", "fake.pptx")
     after = {str(p) for p in store.raw_root().rglob("*") if p.is_file()}
     assert after - before == set(), f"解析失败留下无主 raw 文件: {after - before}"
@@ -325,8 +325,8 @@ def test_auth_token_ttl(monkeypatch):
 
     from app.core import auth
 
-    cfg.settings.auth_password = "pw123"
-    cfg.settings.auth_enabled = True
+    monkeypatch.setattr(cfg.settings, "auth_password", "pw123")
+    monkeypatch.setattr(cfg.settings, "auth_enabled", True)
     tok = auth.issue_token("pw123")
     assert auth.is_valid_token(tok)
     monkeypatch.setattr(auth, "_bucket_now", lambda: _t.time() // auth._BUCKET_SECS + 2)

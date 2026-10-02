@@ -6,6 +6,7 @@ run_ingest: 分段+嵌入 → 生成笔记 → 分类 → 置 ready。
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 
@@ -13,6 +14,7 @@ from app.core import db, store, tasks, util
 from app.core.vectors import get_embedder, get_vector_store
 from app.ingest import dedup, parsers
 from app.notes import generator, service
+from app.sync import sidecar
 
 
 def _detect_stype(filename: str, source_type: str) -> str:
@@ -23,7 +25,7 @@ def _detect_stype(filename: str, source_type: str) -> str:
     if _audio.is_audio(filename):
         return "audio"
     f = filename.lower()
-    if f.endswith((".ppt", ".pptx")):
+    if f.endswith(".pptx"):
         return "slides"
     if f.endswith(".pdf"):
         return "paper"
@@ -31,9 +33,16 @@ def _detect_stype(filename: str, source_type: str) -> str:
 
 
 def prepare(data: bytes, filename: str, source_type: str = "", external_id: str = "", url: str = "") -> dict:
-    raw_rel, _ = store.save_bytes(data, filename)
-    chash = hashlib.sha256(data).hexdigest()
-    parsed = parsers.parse(data, filename, source_type)
+    raw_rel, is_new = store.save_bytes(data, filename)
+    chash = raw_rel.rsplit("/", 1)[-1]  # 内容寻址路径 basename 即 sha256，免重复计算
+    try:
+        parsed = parsers.parse(data, filename, source_type)
+    except Exception:
+        # 解析失败：删除本次新写的 raw，不留无主文件（重复内容不动）；清理失败不掩盖原错误
+        if is_new:
+            with contextlib.suppress(Exception):
+                store.resolve(raw_rel).unlink(missing_ok=True)
+        raise
     title = parsed.title or filename
 
     hard, soft = dedup.check(external_id, chash, title, parsed.authors)
@@ -43,14 +52,22 @@ def prepare(data: bytes, filename: str, source_type: str = "", external_id: str 
         return {"duplicate_of": existing["id"], "source_id": existing["id"], "reason": reason, "title": existing["title"]}
 
     source_id = util.new_id("src_")
+    ts = util.utcnow()
     db.x(
         "INSERT INTO sources(id,type,title,authors,external_id,dedup_key,url,status,meta,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
         (source_id, _detect_stype(filename, source_type), title, parsed.authors, external_id, chash, url,
-         "parsing", json.dumps(parsed.meta, ensure_ascii=False), util.utcnow()),
+         "parsing", json.dumps(parsed.meta, ensure_ascii=False), ts),
     )
     db.x(
         "INSERT INTO source_files(id,source_id,raw_path,filename,version,ts) VALUES (?,?,?,?,1,?)",
         (util.new_id("f_"), source_id, raw_rel, filename, util.utcnow()),
+    )
+    # 来源元数据 sidecar：从机空库可经 rebuild-index 恢复 sources 表
+    sidecar.write_source(
+        {"id": source_id, "type": _detect_stype(filename, source_type), "title": title,
+         "authors": parsed.authors, "external_id": external_id, "dedup_key": chash,
+         "url": url, "created_at": ts, "meta": parsed.meta},
+        filename, raw_rel,
     )
     return {"source_id": source_id, "title": title, "parsed": parsed, "raw": raw_rel, "suggestions": soft}
 
@@ -103,6 +120,10 @@ def run_ingest(source_id: str, parsed, job_id: str = "") -> dict:
     progress(0.3, "分段 + 嵌入")
     _store_segments(source_id, parsed)
     meta = db.one("SELECT title, authors FROM sources WHERE id=?", (source_id,))
+    if not meta:
+        # 来源在 job 运行期间被删除 → 早退（不生成孤儿笔记）
+        progress(1.0, "来源已被删除，跳过入库")
+        return {"source_id": source_id, "note_id": "", "segments": 0, "skipped": "source_deleted"}
     _store_title(source_id, meta["title"], meta["authors"] or "")
 
     progress(0.6, "生成笔记")
@@ -125,7 +146,8 @@ def reindex_source(source_id: str) -> int:
         return 0
     data = store.read_bytes(f["raw_path"])
     parsed = parsers.parse(data, f["filename"])
+    seg_ids = [r["id"] for r in db.q("SELECT id FROM segments WHERE source_id=?", (source_id,))]
     db.x("DELETE FROM segments WHERE source_id=?", (source_id,))
-    get_vector_store().delete_segments([util.seg_id(source_id, i) for i in range(20000)])
+    get_vector_store().delete_segments(seg_ids)  # 用查出的真实 id 删向量（不再硬编码 range）
     _store_segments(source_id, parsed)
     return parsed.n_segments

@@ -42,7 +42,8 @@ def send_email(title: str, body: str) -> bool:
     if not (s.smtp_host and s.smtp_to and s.smtp_user):
         return False
     msg = MIMEText(body[:4000], "plain", "utf-8")
-    msg["Subject"] = Header(title, "utf-8")
+    # 先转 str（RFC 2047 编码），与 email.generator 序列化 Header 的行为一致
+    msg["Subject"] = str(Header(title, "utf-8"))
     msg["From"] = s.smtp_user
     msg["To"] = s.smtp_to
     try:

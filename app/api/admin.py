@@ -13,9 +13,10 @@ from app.sync import gitnotes, rebuild
 router = APIRouter()
 
 _MASKED = {"llm_strong_api_key", "llm_cheap_api_key", "vision_api_key", "smtp_password", "auth_password"}
+# 注意：is_primary 不可编辑——主从必须是每机 .env 配置，写进同步的 settings.json 会造成双主
 _EDITABLE = {
     "arxiv_categories", "digest_size", "arxiv_daily_limit", "embed_mode", "embed_model",
-    "radar_cron", "weekly_cron", "lint_cron", "s2_api_key", "is_primary",
+    "radar_cron", "weekly_cron", "lint_cron", "s2_api_key",
     "radar_sources", "radar_ignore_globs", "push_feishu_webhook",
 }
 _OVERRIDE_PATH = None
@@ -52,8 +53,11 @@ def get_settings():
 def put_settings(body: dict):
     changed = []
     for k, v in body.items():
-        if k not in _EDITABLE and not k.endswith("cron"):
+        if k not in _EDITABLE:
             raise HTTPException(400, f"not editable: {k}")
+        expected = type(getattr(settings, k))
+        if not isinstance(v, expected):
+            raise HTTPException(400, f"bad type for {k}: expected {expected.__name__}")
         setattr(settings, k, v)
         changed.append(k)
     p = _override_file()
@@ -122,7 +126,8 @@ def syncthing_status():
         "running": running,
         "webui": "http://127.0.0.1:8384",
         "hint": (
-            "未安装 syncthing 二进制。手动同步：在两端机器用 Syncthing 同步 data/notes 目录（应用内解冲突逻辑不变）。"
+            "未安装 syncthing 二进制。手动同步：在两端机器用 Syncthing 同步整个 data/ 目录（忽略 data/cache 子目录）；"
+            "两机各自在 .env 设 KB_IS_PRIMARY（一主一从）。"
             if not exe
             else "可点「启动」在本机拉起 syncthing serve（WebUI 8384）。"
         ),

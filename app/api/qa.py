@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 
 from fastapi import APIRouter, HTTPException
 from sse_starlette.sse import EventSourceResponse
@@ -58,13 +59,14 @@ def ask(sid: str, body: dict):
 async def _stream(sid: str, question: str, scope: dict, max_turns: int):
     loop = asyncio.get_running_loop()
     q: asyncio.Queue = asyncio.Queue()
+    cancel = threading.Event()
 
     def on_event(ev: dict) -> None:
         loop.call_soon_threadsafe(q.put_nowait, {"event": "step", "data": util.dumps(ev)})
 
     def worker() -> None:
         try:
-            result = agent.ask(question, scope, max_turns, on_event=on_event)
+            result = agent.ask(question, scope, max_turns, on_event=on_event, cancel=cancel)
             db.x(
                 "INSERT INTO qa_messages(id,session_id,role,scope,content,citations,steps,ts) VALUES (?,?,?,?,?,?,?,?)",
                 (util.new_id("m_"), sid, "assistant", util.dumps(scope), result.get("answer", ""),
@@ -79,11 +81,18 @@ async def _stream(sid: str, question: str, scope: dict, max_turns: int):
             loop.call_soon_threadsafe(q.put_nowait, None)
 
     fut = loop.run_in_executor(None, worker)
-    while True:
-        ev = await q.get()
-        if ev is None:
-            break
-        yield ev
+    try:
+        while True:
+            ev = await q.get()
+            if ev is None:
+                break
+            yield ev
+    except asyncio.CancelledError:
+        # 客户端断开 → 通知 worker 在下一轮工具循环前退出（部分结果仍入库）
+        cancel.set()
+        raise
+    finally:
+        cancel.set()
     await fut
 
 
@@ -105,13 +114,14 @@ def ask_global(body: dict):
 async def _stream_global(sid: str, question: str):
     loop = asyncio.get_running_loop()
     q: asyncio.Queue = asyncio.Queue()
+    cancel = threading.Event()
 
     def on_event(ev: dict) -> None:
         loop.call_soon_threadsafe(q.put_nowait, {"event": "step", "data": util.dumps(ev)})
 
     def worker() -> None:
         try:
-            result = agent.global_ask(question, on_event=on_event)
+            result = agent.global_ask(question, on_event=on_event, cancel=cancel)
             db.x(
                 "INSERT INTO qa_messages(id,session_id,role,scope,content,citations,steps,ts) VALUES (?,?,?,?,?,?,?,?)",
                 (util.new_id("m_"), sid, "assistant", '{"global": true}', result.get("answer", ""),
@@ -126,9 +136,16 @@ async def _stream_global(sid: str, question: str):
             loop.call_soon_threadsafe(q.put_nowait, None)
 
     fut = loop.run_in_executor(None, worker)
-    while True:
-        ev = await q.get()
-        if ev is None:
-            break
-        yield ev
+    try:
+        while True:
+            ev = await q.get()
+            if ev is None:
+                break
+            yield ev
+    except asyncio.CancelledError:
+        # 客户端断开 → 通知 worker 在下一轮 map 前退出（部分步骤仍入库）
+        cancel.set()
+        raise
+    finally:
+        cancel.set()
     await fut

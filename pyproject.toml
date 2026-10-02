@@ -59,3 +59,10 @@ ignore = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.12"
+
+[[tool.mypy.overrides]]
+module = ["apscheduler.*", "pybtex.*", "fitz", "pyarrow.*", "faster_whisper.*"]
+ignore_missing_imports = true
