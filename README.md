@@ -51,6 +51,8 @@ docker compose up -d    # 数据落在 kb-data 卷
 
 **compose 现在默认开启认证**：compose 绑定 `0.0.0.0`，应用护栏在绑定非本机地址时强制要求认证，因此 `KB_AUTH_ENABLED` 默认为 `true`——**必须在 `.env` 里设置 `KB_AUTH_PASSWORD`，否则容器拒绝启动**。仅本机使用、不想设口令时，改用原生运行（`uv run uvicorn app.main:app`，默认绑定 127.0.0.1 可不认证）。
 
+> **安全提示**：认证启用且绑定非回环地址时，服务走**明文 HTTP**，登录 token（30 天有效）存于浏览器 **localStorage**——同一局域网内理论上可被抓包或读取。个人本地工具通常可接受；需多机跨网段访问时，建议前置反向代理加 TLS（或走 VPN）。
+
 ## 双机同步（Syncthing）
 
 - 用 Syncthing **同步整个 `data/` 目录（忽略 `data/cache` 子目录）**——kb.db + vectors/ 是可重建缓存，不同步；从机收齐文件后在设置页执行一次「重建索引」即可闭环。

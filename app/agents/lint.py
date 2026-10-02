@@ -6,7 +6,7 @@
 - empty-section  自动区为空（AI 没写出内容）
 - stale-index    段落已入库但向量缺失（可重建）
 
-LLM 检查：contradiction（跨来源论断矛盾）+ duplicate（标题级重复）。
+LLM 检查：contradiction（跨来源论断矛盾）+ dup-suspect（疑似重复；独立 kind，避免被确定性 duplicate 对账误标 fixed）。
 结果落 lint_issues 表；确定性检查做“消失即修复”的对账。
 """
 
@@ -173,7 +173,8 @@ def _llm_contradictions() -> list[dict]:
     for dpl in data.get("duplicates") or []:
         a, b = dpl.get("a", ""), dpl.get("b", "")
         if a and b:
-            out.append(_issue("duplicate", "segment", a, f"与 {b} 疑似重复", "info", {"a": a, "b": b}))
+            # kind 用独立的 dup-suspect：若沿用 "duplicate"，确定性检查的对账会把 LLM 的行全标成 fixed
+            out.append(_issue("dup-suspect", "segment", a, f"与 {b} 疑似重复", "info", {"a": a, "b": b}))
     return out
 
 
@@ -194,10 +195,12 @@ def run(job_id: str = "") -> dict:
     n4 = _reconcile("stale-index", check_stale_index())
     prog(0.5, "重复 / 矛盾")
     n5 = _reconcile("duplicate", check_duplicates())
-    n6 = _reconcile("contradiction", _llm_contradictions())
+    llm_fresh = _llm_contradictions()  # 单次 LLM 调用，两类 issue 分开对账
+    n6 = _reconcile("contradiction", [i for i in llm_fresh if i["kind"] == "contradiction"])
+    n7 = _reconcile("dup-suspect", [i for i in llm_fresh if i["kind"] == "dup-suspect"])
     open_ = db.q("SELECT kind, COUNT(*) c FROM lint_issues WHERE status='open' GROUP BY kind")
     prog(1.0, "完成")
     db.record_event("agent:lint", "lint-run", "", {"found": {r["kind"]: r["c"] for r in open_}})
     return {"open": {r["kind"]: r["c"] for r in open_},
             "fresh": {"dead-anchor": n1, "orphan-note": n2, "empty-section": n3,
-                      "stale-index": n4, "duplicate": n5, "contradiction": n6}}
+                      "stale-index": n4, "duplicate": n5, "contradiction": n6, "dup-suspect": n7}}

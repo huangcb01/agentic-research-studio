@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 
 from app.core import db
 from app.core.vectors import get_embedder, get_vector_store
 
-TITLE_DIST = 0.30  # 归一化向量 L2 距离阈值（越小越像）
+log = logging.getLogger("kb.ingest.dedup")
+
+# 向量检索显式用 cosine 度量（LanceDB .metric("cosine")）：cosine distance ∈ [0, 2]，
+# 阈值 0.30 ≈ 余弦相似度 0.70（越小越像）
+TITLE_DIST = 0.30
 
 
 def content_hash(data: bytes) -> str:
@@ -39,6 +44,6 @@ def check(external_id: str, chash: str, title: str, authors: str) -> tuple[tuple
                     r = db.one("SELECT id, title, external_id FROM sources WHERE id=?", (h.get("id"),))
                     if r:
                         soft.append({"source": r, "distance": float(d)})
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("title dedup search skipped: %s", e)
     return hard, soft

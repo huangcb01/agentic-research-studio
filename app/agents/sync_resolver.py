@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -19,6 +20,8 @@ from app.sync import gitnotes
 RESOLVING_LOCK = "resolving.lock"
 LOCK_STALE_SECONDS = 600  # 锁 TTL：超过 10 分钟视为陈旧（持锁进程已死/卡死），允许抢占
 
+log = logging.getLogger("kb.sync_resolver")
+
 
 def _llm_merge(ours: str, theirs: str) -> str:
     user = f"OURS:\n{ours}\nTHEIRS:\n{theirs}\nEND"
@@ -28,8 +31,8 @@ def _llm_merge(ours: str, theirs: str) -> str:
         )
         if res.content and res.content.strip():
             return res.content.strip()
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("LLM merge failed, using union fallback: %s", e)
     # 兜底：本地优先，追加远端新增（去重行）
     if ours.strip() == theirs.strip():
         return ours

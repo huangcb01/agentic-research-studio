@@ -91,8 +91,10 @@ def _store_segments(source_id: str, parsed) -> None:
             {"id": util.seg_id(source_id, i), "vector": [float(x) for x in v], "source_id": source_id, "seq": i}
             for i, v in enumerate(vecs)
         ]
+    # OR REPLACE：seg id 是 (source_id, seq) 的确定性函数，失败重跑/重建时同 id 必须幂等覆盖
+    # （FTS 由 AFTER DELETE/INSERT 触发器同步，向量侧 upsert_segments 本身幂等）
     db.exec_many(
-        "INSERT INTO segments(id, source_id, seq, kind, heading_path, locator, text, hash) VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT OR REPLACE INTO segments(id, source_id, seq, kind, heading_path, locator, text, hash) VALUES (?,?,?,?,?,?,?,?)",
         seg_rows,
     )
     vs.upsert_segments(vec_rows)
@@ -115,32 +117,59 @@ def _classify(source_id: str, note_id: str) -> None:
         db.record_event("agent:classifier", "classify-skip", source_id)
 
 
-def run_ingest(source_id: str, parsed, job_id: str = "") -> dict:
+def run_ingest(source_id: str, parsed, job_id: str = "", note_id: str | None = None) -> dict:
+    """note_id 传既有笔记则复用（失败重跑不重复建笔记），否则新建。"""
     def progress(p: float, msg: str = "") -> None:
         if job_id:
             tasks.set_progress(job_id, p, msg)
 
-    progress(0.3, "分段 + 嵌入")
-    _store_segments(source_id, parsed)
-    meta = db.one("SELECT title, authors FROM sources WHERE id=?", (source_id,))
-    if not meta:
-        # 来源在 job 运行期间被删除 → 早退（不生成孤儿笔记）
-        progress(1.0, "来源已被删除，跳过入库")
-        return {"source_id": source_id, "note_id": "", "segments": 0, "skipped": "source_deleted"}
-    _store_title(source_id, meta["title"], meta["authors"] or "")
+    try:
+        progress(0.3, "分段 + 嵌入")
+        _store_segments(source_id, parsed)
+        meta = db.one("SELECT title, authors FROM sources WHERE id=?", (source_id,))
+        if not meta:
+            # 来源在 job 运行期间被删除 → 早退（不生成孤儿笔记）
+            progress(1.0, "来源已被删除，跳过入库")
+            return {"source_id": source_id, "note_id": "", "segments": 0, "skipped": "source_deleted"}
+        _store_title(source_id, meta["title"], meta["authors"] or "")
 
-    progress(0.6, "生成笔记")
-    note_id = service.create_note(meta["title"], [source_id])
-    md = generator.generate_note_md(meta["title"], [source_id])
-    service.persist_note(note_id, md, "ai")
+        progress(0.6, "生成笔记")
+        if not note_id:
+            note_id = service.create_note(meta["title"], [source_id])
+        md = generator.generate_note_md(meta["title"], [source_id])
+        service.persist_note(note_id, md, "ai")
 
-    progress(0.85, "分类")
-    _classify(source_id, note_id)
+        progress(0.85, "分类")
+        _classify(source_id, note_id)
 
-    db.x("UPDATE sources SET status='ready' WHERE id=?", (source_id,))
-    db.record_event("agent:ingest", "source-ready", source_id, {"note_id": note_id, "segments": parsed.n_segments})
-    progress(1.0, "完成")
-    return {"source_id": source_id, "note_id": note_id, "segments": parsed.n_segments}
+        db.x("UPDATE sources SET status='ready' WHERE id=?", (source_id,))
+        db.record_event("agent:ingest", "source-ready", source_id, {"note_id": note_id, "segments": parsed.n_segments})
+        progress(1.0, "完成")
+        return {"source_id": source_id, "note_id": note_id, "segments": parsed.n_segments}
+    except Exception as e:
+        # 中途失败（如笔记生成 LLM 故障）不能把来源永久留在 parsing：标 failed + 记事件，用户可 /retry 一键重跑
+        db.x("UPDATE sources SET status='failed' WHERE id=?", (source_id,))
+        db.record_event("agent:ingest", "source-failed", source_id, {"error": str(e)[:200]})
+        raise
+
+
+def retry_ingest(source_id: str) -> str:
+    """失败/parsing 来源一键重跑：重解析 raw → 重跑入库链路（复用既有笔记）。返回 job_id。"""
+    if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
+        raise ValueError("unknown source")
+    f = db.one("SELECT raw_path, filename FROM source_files WHERE source_id=? ORDER BY version DESC LIMIT 1", (source_id,))
+    if not f:
+        raise ValueError("no raw file to reparse")
+    raw = store.resolve(f["raw_path"])
+    if not raw.exists():
+        raise ValueError("raw file missing (re-upload first)")
+    parsed = parsers.parse(raw.read_bytes(), f["filename"], "")
+    note = db.one(
+        "SELECT n.id FROM notes n, json_each(COALESCE(NULLIF(n.source_ids, ''), '[]')) je "
+        "WHERE je.value = ? ORDER BY n.updated_at DESC LIMIT 1",
+        (source_id,),
+    )
+    return tasks.submit("ingest", run_ingest, source_id, parsed, note_id=note["id"] if note else None, agent="ingest")
 
 
 def reindex_source(source_id: str) -> int:

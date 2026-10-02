@@ -21,7 +21,7 @@ def parse_text(data: bytes, filename: str = "") -> ParseResult:
         nonlocal buf, seq
         body = "\n".join(buf).strip()
         if body:
-            segments.append(Segment(kind="para", text=body, heading_path=heading_path, locator={"line": seq}))
+            segments.append(Segment(kind="para", text=body, heading_path=heading_path, locator={"para": seq}))
             seq += 1
         buf = []
 
@@ -44,7 +44,7 @@ def parse_text(data: bytes, filename: str = "") -> ParseResult:
         for para in re.split(r"\n\s*\n", text):
             p = para.strip()
             if p:
-                segments.append(Segment(kind="para", text=p, locator={"line": seq}))
+                segments.append(Segment(kind="para", text=p, locator={"para": seq}))
                 seq += 1
     if not title:
         title = re.sub(r"\.[a-zA-Z0-9]+$", "", filename) or "未命名单元"

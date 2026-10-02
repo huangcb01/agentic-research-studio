@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 from .base import ParseResult, Segment
+
+log = logging.getLogger("kb.ingest.parsers.pdf")
 
 MAX_SEG = 700  # 单段上限（字符）
 
@@ -38,8 +41,9 @@ def parse_pdf(data: bytes) -> ParseResult:
 
     try:
         doc = fitz.open(stream=data, filetype="pdf")
-    except Exception:
-        # 不是合法 PDF（误标扩展名等）→ 按纯文本兜底
+    except Exception as e:
+        # 不是合法 PDF（误标扩展名等）→ 按纯文本兜底（设计内降级）
+        log.debug("not a valid PDF, fallback to text: %s", e)
         from .mdtext import parse_text
 
         return parse_text(data, "upload.pdf")

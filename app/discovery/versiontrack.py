@@ -7,11 +7,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
 
 from app.agents.prompts import VERSION_DIFF_SYS
 from app.core import db, llm, util
 from app.discovery.sources import arxiv
+
+log = logging.getLogger("kb.versiontrack")
 
 # 兼容新式（2401.12345）与旧式（cs/0301001、hep-th/0301001、q-bio.NC/0301001）arXiv id
 _ARXIV_ID = re.compile(r"^(?:\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})$", re.IGNORECASE)
@@ -55,12 +59,20 @@ def check_all(job_id: str = "") -> dict:
 
     srcs = _tracked_sources()
     if not srcs:
-        return {"checked": 0, "updated": 0}
+        return {"checked": 0, "updated": 0, "failed": 0}
     prog(0.2, f"检查 {len(srcs)} 篇 arXiv 论文版本")
 
     updated: list[str] = []
+    failed = 0
     for i, s in enumerate(srcs):
-        info = arxiv.version_info(s["external_id"])
+        if i > 0:
+            time.sleep(3)  # arXiv 要求相邻请求 ~3s 间隔；最后一篇之后不再 sleep
+        try:
+            info = arxiv.version_info(s["external_id"])
+        except Exception as e:
+            log.warning("version check failed for %s: %s", s["external_id"], e)
+            failed += 1
+            continue
         if not info:
             continue
         latest = info.get("latest_version", 1)
@@ -87,7 +99,10 @@ def check_all(job_id: str = "") -> dict:
             db.x("UPDATE sources SET meta=? WHERE id=?", (json.dumps(meta, ensure_ascii=False), s["id"]))
         prog(0.2 + 0.7 * (i + 1) / len(srcs), f"已检查 {i + 1}/{len(srcs)}")
     prog(1.0, "完成")
-    return {"checked": len(srcs), "updated": updated}
+    if failed:
+        # 限流/失败时检查只完成一半，显式留事件，避免被误读为"无更新"
+        db.record_event("agent:versiontrack", "version-check-failed", "", {"failed": failed, "of": len(srcs)})
+    return {"checked": len(srcs), "updated": updated, "failed": failed}
 
 
 def _diff_summary(s: dict, info: dict) -> str:
@@ -103,8 +118,8 @@ def _diff_summary(s: dict, info: dict) -> str:
         )
         if res.content and res.content.strip():
             return res.content.strip()
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("LLM 版本 diff 摘要失败（回退固定文案）: %s", e)
     return "摘要有变化（详见新版 PDF）。"
 
 

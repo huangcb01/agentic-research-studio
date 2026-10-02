@@ -16,7 +16,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-import app.config as cfg
 from app.core import db
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -201,7 +200,7 @@ def test_edit_segment_reembed_failure_logged(client, monkeypatch, caplog):
 
     monkeypatch.setattr(V, "get_embedder", lambda: _BoomEmbedder())
     with caplog.at_level("WARNING"):
-        r = client.put(f"/api/sources/{out['source_id']}/segments/1", json={"text": "修改后的段落"})
+        r = client.put(f"/api/sources/{out['source_id']}/segments/0", json={"text": "修改后的段落"})
     assert r.status_code == 200, "片段文本更新本身应成功"
     assert any(rec.levelno >= 30 for rec in caplog.records), "重嵌入失败不能静默（向量会停留在旧值）"
 
@@ -365,7 +364,7 @@ def test_retry_endpoint_reingests(client):
     assert r.status_code == 200, r.text
     assert "job_id" in r.json()
     st = ""
-    for _ in range(50):
+    for _ in range(150):  # 全量并行跑时任务池（4 槽）可能被其他测试的 job 占满，放宽到 30s
         st = db.one("SELECT status FROM sources WHERE id=?", (sid,))["status"]
         if st == "ready":
             break

@@ -124,8 +124,11 @@ async function viewCats() {
     try { await api("/api/categories", { method: "POST", body: { name } }); route(); } catch (e) { toast(e.message, true); }
   };
   $("#cat-recluster").onclick = () => confirmModal("重聚类会重建自动分类（用户锁定与手动调整保留），确定？", async () => {
-    try { const r = await api("/api/categories/recluster", { method: "POST" }); toast(`重聚类完成，${r.clusters} 个簇`); route(); }
-    catch (e) { toast(e.message, true); }
+    try {
+      const r = await api("/api/categories/recluster", { method: "POST" });
+      toast("重聚类已启动");
+      watchJob(r.job_id, () => route());
+    } catch (e) { toast(e.message, true); }
   });
 }
 
@@ -175,7 +178,7 @@ async function viewQA() {
     const t = $("#q-scope-type").value;
     if (t === "all") return {};
     const [k, v] = $("#q-scope-val").value.split(":");
-    return k === "cat" ? { category_id: v } : { [k + "s"]: [v] };
+    return k === "cat" ? { category_id: v } : (k === "note" ? { note_ids: [v] } : { source_ids: [v] });
   }
 
   async function ask() {
@@ -259,9 +262,13 @@ async function viewQA() {
           else if (line.startsWith("data:")) data += line.slice(5).trim();
         }
         if (!data) continue;
-        if (ev === "step") cb.onStep(JSON.parse(data));
-        else if (ev === "done") cb.onDone(JSON.parse(data));
-        else if (ev === "error") cb.onError(data);
+        if (ev === "step") {
+          try { cb.onStep(JSON.parse(data)); }
+          catch { cb.onError(data.slice(0, 200)); }
+        } else if (ev === "done") {
+          try { cb.onDone(JSON.parse(data)); }
+          catch { cb.onError(data.slice(0, 200)); }
+        } else if (ev === "error") cb.onError(data);
       }
     }
   }
@@ -357,7 +364,7 @@ async function viewResearch() {
 async function viewLint() {
   const d = await api("/api/lint/issues?status=all&limit=300");
   const rows = d.issues || [];
-  const K = { "dead-anchor": "死链", "orphan-note": "孤儿", "empty-section": "空节", "stale-index": "索引缺失", duplicate: "重复", contradiction: "矛盾" };
+  const K = { "dead-anchor": "死链", "orphan-note": "孤儿", "empty-section": "空节", "stale-index": "索引缺失", duplicate: "重复", "dup-suspect": "疑似重复", contradiction: "矛盾" };
   const sevStyle = (sv) => (sv === "error" ? "color:var(--danger)" : sv === "warn" ? "color:var(--warn)" : "color:var(--ink-3)");
   const html = `<div class="page">
   <div class="panel">
@@ -530,7 +537,7 @@ async function viewSettings() {
   $("#sy-resolve").onclick = async () => {
     toast("正在消解冲突…");
     const r = await api("/api/admin/sync/resolve", { method: "POST" });
-    toast(`已消解 ${r.resolved} 个冲突`);
+    toast(`已消解 ${r.resolved.length} 个冲突`);
     route();
   };
   $("#sy-rebuild").onclick = async () => {

@@ -44,7 +44,14 @@ def init() -> Path:
     d.mkdir(parents=True, exist_ok=True)
     gi = d / ".gitignore"
     if not gi.exists():
-        gi.write_text("resolving.lock\n*.tmp\n", encoding="utf-8")
+        # Syncthing 冲突残留（*.conflict-*）不进 git 历史，否则 add -A 会把它们提交进去
+        gi.write_text("resolving.lock\n*.tmp\n*.conflict-\n", encoding="utf-8")
+    else:
+        txt = gi.read_text(encoding="utf-8")
+        if "*.conflict-" not in txt:
+            # 旧版本建的 .gitignore 缺冲突残留行 → 追加（无尾换行时先补一行）
+            with gi.open("a", encoding="utf-8") as f:
+                f.write(("\n" if txt and not txt.endswith("\n") else "") + "*.conflict-\n")
     if not (d / ".git").exists():
         _git("init", "-b", "main", cwd=d)
     _ensure_ident(d)

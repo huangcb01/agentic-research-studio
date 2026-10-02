@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from app.agents.prompts import RESEARCH_DECOMPOSE_SYS, RESEARCH_SKIM_SYS, RESEARCH_SYNTH_SYS
@@ -15,6 +16,8 @@ from app.config import settings
 from app.core import db, llm, netguard, util
 from app.ingest import pipeline
 from app.notes import service
+
+log = logging.getLogger("kb.research")
 
 ANCHOR_RE = re.compile(r"\[\[@src:([A-Za-z0-9_\-]+)#(\d+)\]\]")
 
@@ -85,8 +88,8 @@ def _remote_papers(subq: str) -> list[dict]:
                     "url": f"https://www.semanticscholar.org/paper/{p.get('paperId', '')}",
                     "pdf_url": pdf, "published": "", "venue": "S2", "category": "",
                 })
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("semantic scholar fetch failed (可选来源，跳过): %s", e)
     return out
 
 
@@ -113,18 +116,14 @@ def _ingest_papers(papers: list[dict], job_id: str = "") -> list[str]:
     for p in papers:
         try:
             if p.get("pdf_url"):
-                # pdf_url 来自外部 API（S2 等），下载前必须过公网校验（SSRF 护栏）；
+                # pdf_url 来自外部 API（S2 等）：fetch_public 首跳 + 每个重定向跳都重新过公网校验（SSRF 护栏）；
                 # 被拒时跳过并记事件，不打断整批入库
                 try:
-                    netguard.assert_public_url(p["pdf_url"])
+                    r = netguard.fetch_public(p["pdf_url"], timeout=90)
                 except ValueError:
                     db.record_event("agent:research", "research-ingest-fail", p.get("external_id", ""),
                                     {"error": f"private pdf_url refused: {p['pdf_url'][:120]}"})
                     continue
-                import httpx
-
-                r = httpx.get(p["pdf_url"], timeout=90, follow_redirects=True)
-                r.raise_for_status()
                 data = r.content
             else:
                 continue

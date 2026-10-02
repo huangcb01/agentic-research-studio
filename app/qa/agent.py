@@ -8,6 +8,7 @@ quote 须为该片段文本的子串，否则丢弃。
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 
@@ -15,6 +16,8 @@ from app.agents.prompts import GLOBAL_QA_SYS, QA_AGENT_SYS
 from app.agents.runtime import run
 from app.core import db, llm
 from app.qa import retrieval
+
+log = logging.getLogger("kb.qa")
 
 ANCHOR_RE = re.compile(r"\[\[@src:([A-Za-z0-9_\-]+)#(\d+)\]\]")
 
@@ -118,7 +121,8 @@ def global_ask(question: str, on_event=None, max_turns: int = 16,
             continue
         try:
             hits = retrieval.search(f"{c['name']} {question}", k=4, scope=scope)
-        except Exception:
+        except Exception as e:
+            log.debug("global ask map: category search failed (%s): %s", c["name"], e)
             hits = []
         for h in hits:
             h2 = dict(h)
@@ -136,8 +140,8 @@ def global_ask(question: str, on_event=None, max_turns: int = 16,
         try:
             for h in retrieval.search(question, k=12, scope=None):
                 pool[h["segment_id"]] = h
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("global ask map: full-library fallback search failed: %s", e)
         steps.append({"name": "map:all", "args": {"hits": len(pool)}})
         emit({"type": "tool_call", "turn": 0, "name": "map:all", "args": {}})
         emit({"type": "tool_result", "name": "map:all"})

@@ -309,7 +309,7 @@ async function refreshStatus() {
     let jobHtml = "";
     try {
       const js = (await api("/api/jobs?limit=8")).jobs || [];
-      const running = js.filter((j) => j.status === "running" || j.status === "pending");
+      const running = js.filter((j) => j.status === "running" || j.status === "queued");
       if (running.length) jobHtml = `<div class="row"><span class="chip job">⟳ ${esc(running[0].kind)} ${Math.round((running[0].progress || 0) * 100)}%</span> ${esc(running[0].log || "")}</div>`;
     } catch {}
     foot.innerHTML = jobHtml +

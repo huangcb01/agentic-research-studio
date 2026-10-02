@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urljoin
 
 import httpx
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
@@ -18,6 +18,8 @@ from app.ingest import pipeline
 from app.notes import bibtex
 
 router = APIRouter()
+
+log = logging.getLogger("kb.api.sources")
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 
@@ -38,32 +40,12 @@ def _assert_public_url(url: str) -> None:
         raise HTTPException(400, str(e)) from e
 
 
-def _fetch_public(url: str, max_hops: int = 5) -> httpx.Response:
-    """手动跟随重定向，每一跳都重新过公网校验。
-
-    httpx.get(follow_redirects=True) 跟随 302 时没有护栏——外部 URL 可被 302 弹进内网（SSRF）。
-    首跳走 _assert_public_url（保持 API 层原语义）；重定向目标直接走 netguard 而不经过
-    封装，保证封装被替换（如测试 mock 首跳校验）时护栏不失效。
-    """
-    cur = url
-    for hop in range(max_hops + 1):
-        if hop == 0:
-            _assert_public_url(cur)
-        else:
-            try:
-                netguard.assert_public_url(cur)
-            except ValueError as e:
-                raise HTTPException(400, str(e)) from e
-        r = httpx.get(cur, timeout=60, follow_redirects=False)
-        if r.status_code in (301, 302, 303, 307, 308):
-            loc = r.headers.get("location") or ""
-            if not loc:
-                raise HTTPException(400, "redirect without location")
-            cur = urljoin(cur, loc)
-            continue
-        r.raise_for_status()
-        return r
-    raise HTTPException(400, "too many redirects")
+def _fetch_public(url: str) -> httpx.Response:
+    """薄封装：手动重定向循环 + 逐跳公网校验已下沉 netguard.fetch_public，这里只把 ValueError 转成 HTTP 400。"""
+    try:
+        return netguard.fetch_public(url)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.post("/upload")
@@ -128,8 +110,8 @@ def add_arxiv(body: dict):
             if e is not None:
                 title = " ".join((e.findtext("a:title", default="", namespaces=ns) or "").split())
                 authors = "; ".join(a.findtext("a:name", default="", namespaces=ns) for a in e.findall("a:author", ns))
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("arxiv metadata fetch failed (best-effort, 标题/作者留空): %s", e)
         pdf = httpx.get(f"https://export.arxiv.org/pdf/{aid}", timeout=90, follow_redirects=True)
         pdf.raise_for_status()
     except Exception as e:
@@ -246,8 +228,9 @@ def edit_segment(source_id: str, seq: int, body: dict):
         get_vector_store().upsert_segments(
             [{"id": seg["id"], "vector": [float(x) for x in vec], "source_id": source_id, "seq": seq}]
         )
-    except Exception:
-        pass
+    except Exception as e:
+        # 文本已落库，重嵌入失败只影响向量召回（向量停留在旧值）——必须留痕，否则与"召回差"不可区分
+        log.warning("segment re-embed failed %s#%s: %s", source_id, seq, e)
     db.record_event("user", "segment-edited", source_id, {"seq": seq})
     return {"ok": True, "segment_id": seg["id"]}
 
@@ -279,8 +262,9 @@ def merge(source_id: str, body: dict):
         from app.sync import sidecar
 
         sidecar.delete_source(src["id"])
-    except Exception:
-        pass
+    except Exception as e:
+        # sidecar 清理是 best-effort：主库已删，残留文件只占磁盘不影响一致性
+        log.debug("sidecar cleanup after merge failed %s: %s", src["id"], e)
     db.record_event("user", "merge-sources", dst["id"], {"merged": src["id"], "segments": n})
     return {"merged_into": dst["id"], "reindexed": n}
 
@@ -373,7 +357,28 @@ def delete_source(source_id: str):
         from app.sync import sidecar
 
         sidecar.delete_source(source_id)
-    except Exception:
-        pass
+    except Exception as e:
+        # sidecar 清理是 best-effort：主库已删，残留文件只占磁盘不影响一致性
+        log.debug("sidecar cleanup after delete failed %s: %s", source_id, e)
     db.record_event("user", "source-deleted", source_id)
     return {"deleted": source_id}
+
+
+@router.post("/{source_id}/retry")
+def retry_ingest_api(source_id: str):
+    """失败/parsing 来源一键重跑：重解析 raw → 重跑入库链路（复用既有笔记，不重复建笔记）。"""
+    if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
+        raise HTTPException(404, "unknown source")
+    f = db.one("SELECT raw_path, filename FROM source_files WHERE source_id=? ORDER BY version DESC LIMIT 1", (source_id,))
+    if not f:
+        raise HTTPException(400, "no raw file to reparse")
+    if not store.resolve(f["raw_path"]).exists():
+        raise HTTPException(400, "raw file missing (re-upload first)")
+    # 重跑幂等性由 _store_segments 的 INSERT OR REPLACE 保证（FTS 触发器/向量 upsert 同步幂等），
+    # 这里不做预清理：预清理会在 job 中途失败时留下"段已删、新段未写"的更差状态
+    try:
+        jid = pipeline.retry_ingest(source_id)
+    except ValueError as e:
+        # 理论上上面已校验过，这里只兜住并发竞态（来源在间隙被删 / raw 被移走）
+        raise HTTPException(404 if "unknown source" in str(e) else 400, str(e)) from e
+    return {"job_id": jid, "status": "processing"}

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import logging
+
 from app.core import db
 from app.core.vectors import get_embedder, get_reranker, get_vector_store
+
+log = logging.getLogger("kb.retrieval")
 
 
 def scope_source_ids(scope: dict | None) -> list[str] | None:
@@ -31,8 +35,8 @@ def search(query: str, k: int = 8, scope: dict | None = None) -> list[dict]:
         vec = get_embedder().embed([query])[0]
         for h in get_vector_store().search_segments([float(x) for x in vec], k=k * 3, source_ids=allow):
             cand[h["id"]] = h
-    except Exception:
-        pass
+    except Exception as e:
+        log.warning("vector recall degraded (FTS only): %s", e)
     for frow in db.fts_search_segments(query, limit=k * 3):
         if allow and frow["source_id"] not in allow:
             continue

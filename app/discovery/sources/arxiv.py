@@ -38,7 +38,7 @@ def parse_atom(xml_text: str) -> list[dict]:
 def fetch(categories: list[str], limit: int = 40) -> list[dict]:
     q = " OR ".join(f"cat:{c}" for c in categories)
     url = (
-        "http://export.arxiv.org/api/query?"
+        "https://export.arxiv.org/api/query?"
         f"search_query={quote(q)}&sortBy=submittedDate&sortOrder=descending&max_results={limit}"
     )
     r = httpx.get(url, timeout=60, follow_redirects=True)
@@ -50,7 +50,7 @@ def search(query: str, limit: int = 10) -> list[dict]:
     """按关键词检索 arXiv（Deep Research 的检索腿）。"""
     q = f'all:"{query}"'
     url = (
-        "http://export.arxiv.org/api/query?"
+        "https://export.arxiv.org/api/query?"
         f"search_query={quote(q)}&sortBy=relevance&max_results={limit}"
     )
     r = httpx.get(url, timeout=60, follow_redirects=True)

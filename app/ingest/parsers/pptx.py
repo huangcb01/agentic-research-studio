@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 
 from .base import ParseResult, Segment
+
+log = logging.getLogger("kb.ingest.parsers.pptx")
 
 MAX_VLM_IMAGES = 6  # 单次解析最多过 VLM 的图片数（控制成本）
 
@@ -57,7 +60,8 @@ def _vision_caption(blob: bytes, ext: str) -> str:
         )
         r.raise_for_status()
         return (r.json()["choices"][0]["message"].get("content") or "").strip()
-    except Exception:
+    except Exception as e:
+        log.debug("vlm caption skipped (best-effort): %s", e)
         return ""
 
 
@@ -83,8 +87,8 @@ def parse_pptx(data: bytes) -> ParseResult:
                         if cap:
                             vlm_used += 1
                             texts.append(f"（图注：{cap}）")
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log.debug("slide image skipped (best-effort): %s", e)
             texts.extend(_shape_text(shape))
         body = "\n".join(texts).strip()
         if body:

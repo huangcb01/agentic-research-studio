@@ -12,6 +12,7 @@ import hashlib
 import logging
 import math
 import re
+import threading
 from pathlib import Path
 
 import lancedb
@@ -120,8 +121,8 @@ class _FallbackEmbedder(Embedder):
         if _primary is not None:
             try:
                 return _primary.dim
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug("primary embedder dim probe failed: %s", e)
         return _hash_fb.dim
 
 
@@ -170,8 +171,8 @@ class Reranker:
             from sentence_transformers import CrossEncoder  # type: ignore
 
             self._ce = CrossEncoder(settings.reranker_model)
-        except Exception:
-            self._ce = None
+        except Exception as e:
+            log.debug("cross-encoder unavailable (lexical fallback): %s", e)
         self._lex = LexicalReranker()
 
     def rerank(self, query: str, docs: list[str], top_k: int = 10) -> list[tuple[int, float]]:
@@ -205,6 +206,8 @@ class VectorStore:
         self.path = Path(data_dir) / "cache" / "vectors"
         self.path.mkdir(parents=True, exist_ok=True)
         self.db = lancedb.connect(str(self.path))
+        # LanceDB 嵌入式单连接被多池（入库/QA/同步）并发共享：写路径统一过这把锁，读路径不加锁
+        self._lock = threading.Lock()
 
     def _tables(self) -> list[str]:
         if hasattr(self.db, "list_tables"):
@@ -234,7 +237,9 @@ class VectorStore:
                 pa.field("seq", pa.int64()),
             ]
         )
-        return self.db.create_table(name, schema=schema, exist_ok=True)
+        with self._lock:
+            # exist_ok=True 保证建表幂等：并发首访时至多一方真正建表，其余得到同一表
+            return self.db.create_table(name, schema=schema, exist_ok=True)
 
     def _ensure_kv_table(self, name: str):
         """{id, vector, title} 结构的通用向量表（notes / titles）。"""
@@ -249,7 +254,9 @@ class VectorStore:
                 pa.field("title", pa.string()),
             ]
         )
-        return self.db.create_table(name, schema=schema, exist_ok=True)
+        with self._lock:
+            # exist_ok=True 保证建表幂等：并发首访时至多一方真正建表，其余得到同一表
+            return self.db.create_table(name, schema=schema, exist_ok=True)
 
     def _replace(self, t, rows: list[dict]) -> None:
         import contextlib
@@ -257,9 +264,10 @@ class VectorStore:
         import pyarrow as pa
 
         ids = [r["id"] for r in rows]
-        with contextlib.suppress(Exception):
-            t.delete(f"id IN ({','.join(repr(i) for i in ids)})")
-        t.add(pa.Table.from_pylist(rows))
+        with self._lock:
+            with contextlib.suppress(Exception):
+                t.delete(f"id IN ({','.join(repr(i) for i in ids)})")
+            t.add(pa.Table.from_pylist(rows))
 
     def upsert_segments(self, rows: list[dict]) -> None:
         """rows: [{id, vector, source_id, seq}]"""
@@ -271,14 +279,36 @@ class VectorStore:
         if not ids:
             return
         t = self._table("segments")
-        t.delete(f"id IN ({','.join(repr(i) for i in ids)})")
+        with self._lock:
+            t.delete(f"id IN ({','.join(repr(i) for i in ids)})")
+
+    def _query_dim_ok(self, t, vector: list[float]) -> bool:
+        """查询向量维度必须与表 schema 的 vector 维度一致。
+
+        主嵌入器故障 fallback 后维度可能与既有表（旧嵌入器建的）漂移，
+        错配时 LanceDB 会报错/乱序——主动降级为空结果 + 日志，与"召回差"区分开。
+        """
+        f = t.schema.field("vector")
+        dim = getattr(f.type, "list_size", None)  # fixed_size_list → 维度；变长 list 无固定维度，不校验
+        if dim is not None and len(vector) != dim:
+            log.warning(
+                "vector search degraded: query dim %d != table dim %d (embedder fallback?), vector recall disabled for this query",
+                len(vector), dim,
+            )
+            return False
+        return True
+
+    def _vector_search(self, t, vector: list[float], limit: int) -> list[dict]:
+        """显式 cosine 度量（LanceDB 默认度量不能靠隐式假设），供三个 search_* 共用。"""
+        return t.search(vector).metric("cosine").limit(limit).to_list()
 
     def search_segments(self, vector: list[float], k: int = 20, source_ids: list[str] | None = None) -> list[dict]:
         t = self._table("segments")
         if t.count_rows() == 0:
             return []
-        n = k * 4
-        res = t.search(vector).limit(n).to_list()
+        if not self._query_dim_ok(t, vector):
+            return []
+        res = self._vector_search(t, vector, k * 4)
         if source_ids is not None:
             allow = set(source_ids)
             res = [r for r in res if r.get("source_id") in allow]
@@ -294,7 +324,8 @@ class VectorStore:
         if not ids or "notes" not in self._tables():
             return
         t = self.db.open_table("notes")
-        t.delete(f"id IN ({','.join(repr(i) for i in ids)})")
+        with self._lock:
+            t.delete(f"id IN ({','.join(repr(i) for i in ids)})")
 
     def search_notes(self, vector: list[float], k: int = 10) -> list[dict]:
         if "notes" not in self._tables():
@@ -302,7 +333,9 @@ class VectorStore:
         t = self.db.open_table("notes")
         if t.count_rows() == 0:
             return []
-        return t.search(vector).limit(k).to_list()
+        if not self._query_dim_ok(t, vector):
+            return []
+        return self._vector_search(t, vector, k)
 
     def upsert_titles(self, rows: list[dict]) -> None:
         """rows: [{id (source_id), vector, title}]"""
@@ -316,12 +349,16 @@ class VectorStore:
         t = self.db.open_table("titles")
         if t.count_rows() == 0:
             return []
-        return t.search(vector).limit(k).to_list()
+        if not self._query_dim_ok(t, vector):
+            return []
+        return self._vector_search(t, vector, k)
 
     def delete_titles(self, ids: list[str]) -> None:
         if not ids or "titles" not in self._tables():
             return
-        self.db.open_table("titles").delete(f"id IN ({','.join(repr(i) for i in ids)})")
+        t = self.db.open_table("titles")
+        with self._lock:
+            t.delete(f"id IN ({','.join(repr(i) for i in ids)})")
 
 
 _store: VectorStore | None = None

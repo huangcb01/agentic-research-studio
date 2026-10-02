@@ -114,11 +114,15 @@ def _pat(key: str) -> re.Pattern:
 
 
 def replace_auto(md: str, key: str, inner: str) -> str:
-    """替换指定 auto 块内文本，其余字节不变；缺失则追加到文末。"""
+    """替换指定 auto 块内文本，其余字节不变；缺失则追加到文末。
+
+    count=1 只替换首个匹配（真身块）：用户把 auto 标记粘进正文时，
+    后出现的同款块属于用户内容，AI 永不覆盖。
+    """
     inner = (inner or "").strip()
     pat = _pat(key)
     if pat.search(md):
-        return pat.sub(lambda m: m.group(1) + "\n" + inner + "\n" + m.group(3), md)
+        return pat.sub(lambda m: m.group(1) + "\n" + inner + "\n" + m.group(3), md, count=1)
     return md.rstrip("\n") + f"\n\n<!-- auto:begin:{key} -->\n{inner}\n<!-- auto:end:{key} -->\n"
 
 

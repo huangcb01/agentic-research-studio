@@ -72,7 +72,7 @@ def put_settings(body: dict):
         if k not in _EDITABLE:
             raise HTTPException(400, f"not editable: {k}")
         expected = type(getattr(settings, k))
-        if not isinstance(v, expected):
+        if type(v) is not expected:
             raise HTTPException(400, f"bad type for {k}: expected {expected.__name__}")
         setattr(settings, k, v)
         changed.append(k)
@@ -80,6 +80,10 @@ def put_settings(body: dict):
     existing = json.loads(p.read_text()) if p.exists() else {}
     existing.update({k: body[k] for k in changed})
     p.write_text(json.dumps(existing, ensure_ascii=False))
+    if any(k.endswith("_cron") for k in changed):
+        from app.scheduler import jobs as sched
+
+        sched.reschedule()  # cron 保存即生效，不用重启
     return {"ok": True, "changed": changed}
 
 
@@ -125,18 +129,17 @@ def sync_revert(body: dict):
 
 @router.get("/sync/syncthing")
 def syncthing_status():
-    """托管 Syncthing 实例状态（P2 一键同步体验的探活部分）。"""
+    """托管 Syncthing 实例状态（P2 一键同步体验的探活部分）。跨平台探活：直接探测本地 8384 端口（不依赖平台进程工具）。"""
     import shutil
-    import subprocess
+    import socket
 
     exe = shutil.which("syncthing")
     running = False
-    if exe:
-        try:
-            r = subprocess.run(["pgrep", "-f", "syncthing serve"], capture_output=True, timeout=5)
-            running = r.returncode == 0
-        except Exception:
-            pass
+    try:
+        socket.create_connection(("127.0.0.1", 8384), timeout=2)
+        running = True
+    except OSError:
+        running = False
     return {
         "installed": bool(exe),
         "running": running,

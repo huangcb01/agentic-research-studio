@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import logging
+
 import httpx
+
+log = logging.getLogger("kb.openreview")
 
 
 def fetch(categories: list[str], limit: int = 20) -> list[dict]:
     """按最近活动抓 OpenReview 论文（官方 API v2 的 notes/search，best-effort）。"""
     out: list[dict] = []
     try:
+        # arXiv 分类名（如 cs.CL）作为 OpenReview 全文检索词的 best-effort 映射
         r = httpx.get(
             "https://api2.openreview.net/notes/search",
-            params={"query": "", "limit": limit, "source": "forum"},
+            params={"query": " OR ".join(categories) if categories else "", "limit": limit, "source": "forum"},
             timeout=60,
             follow_redirects=True,
         )
@@ -41,6 +46,7 @@ def fetch(categories: list[str], limit: int = 20) -> list[dict]:
                 "venue": "OpenReview",
                 "category": "",
             })
-    except Exception:
+    except Exception as e:
+        log.warning("openreview fetch failed: %s", e)
         return []
     return out[:limit]

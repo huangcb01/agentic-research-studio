@@ -64,6 +64,6 @@ def fetch_all(categories: list[str], limit: int = 40) -> list[dict]:
                 from app.core import db as _db
 
                 _db.record_event("system", "radar-source-failed", name, {"error": str(e)[:200]})
-            except Exception:
-                pass
+            except Exception as e2:
+                log.debug("record_event failed (source failure already logged above): %s", e2)
     return apply_ignores(out)[: max(limit, 1)]

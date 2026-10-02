@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from app.classify import tree as classify
-from app.core import db
+from app.core import db, tasks
 
 router = APIRouter()
 
@@ -109,4 +109,9 @@ def items(cid: str):
 
 @router.post("/recluster")
 def recluster():
-    return classify.recluster()
+    # 全库 embed + N 次 LLM 命名是长任务 → 后台 job（参照 admin 的 rebuild 端点），前端拿 job_id 轮询进度
+    def _run_recluster(**_kw: object) -> dict:
+        # tasks 的 worker 统一以 job_id 关键字参数调用；recluster 本身不需要（也不在本轮改动范围）→ 包一层丢弃
+        return classify.recluster()
+
+    return {"job_id": tasks.submit("recluster", _run_recluster, agent="recluster"), "status": "processing"}

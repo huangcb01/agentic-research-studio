@@ -7,10 +7,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 from app.agents.prompts import CLASSIFY_ASSIGN_SYS, CLASSIFY_NAME_SYS
 from app.core import db, llm, util
+
+log = logging.getLogger("kb.classify")
 
 
 def _slug(name: str) -> str:
@@ -50,8 +53,8 @@ def _name_for(samples: list[str]) -> str:
         names = data.get("names") or []
         if names and names[0].strip():
             return names[0].strip()[:40]
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("LLM cluster naming failed, using fallback: %s", e)
     return fallback
 
 
@@ -110,8 +113,8 @@ def on_ingest(source_id: str, note_id: str) -> str | None:
             llm_ok = True
             cat = data.get("category")
             target_name = cat.strip() if isinstance(cat, str) and cat.strip() else None
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("LLM classify unavailable, falling back: %s", e)
 
     if not llm_ok:
         # LLM 网关故障：统一落固定「待分类」桶，不再每次入库新建分类（防雪崩）

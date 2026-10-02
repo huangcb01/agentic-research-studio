@@ -346,6 +346,13 @@ async function viewNotes(qs) {
 }
 
 const noteState = { id: null, md: "" };
+let _beforeUnloadBound = false;
+function _onBeforeUnload(e) {
+  const ta = document.querySelector("#md-editor");
+  if (!ta || ta.value === noteState.md) return;
+  e.preventDefault();
+  e.returnValue = "有未保存的笔记修改";
+}
 
 async function viewNote(id) {
   const d = await api("/api/notes/" + id);
@@ -383,7 +390,10 @@ async function viewNote(id) {
   ta.value = d.md;
   const render = () => {
     prev.innerHTML = renderNote(ta.value);
-    $("#dirty-flag").textContent = ta.value !== noteState.md ? "（未保存）" : "";
+    const dirty = ta.value !== noteState.md;
+    $("#dirty-flag").textContent = dirty ? "（未保存）" : "";
+    if (dirty && !_beforeUnloadBound) { window.addEventListener("beforeunload", _onBeforeUnload); _beforeUnloadBound = true; }
+    else if (!dirty && _beforeUnloadBound) { window.removeEventListener("beforeunload", _onBeforeUnload); _beforeUnloadBound = false; }
   };
   render();
   ta.addEventListener("input", render);

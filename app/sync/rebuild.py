@@ -28,8 +28,8 @@ def rebuild_all(job_id: str = "") -> dict:
         try:
             if name in vs._tables():
                 vs.db.drop_table(name)
-        except Exception:
-            pass
+        except Exception as e:
+            log.debug("drop vector table %s skipped: %s", name, e)
     db.x("DELETE FROM note_sections")
     db.x("DELETE FROM anchors")
     prog(0.2, "重建 segments + 向量")
@@ -42,7 +42,8 @@ def rebuild_all(job_id: str = "") -> dict:
             continue
         try:
             raw = file_store.resolve(s.get("raw_path") or "")
-        except Exception:
+        except Exception as e:
+            log.debug("sidecar raw path skipped for %s: %s", s.get("id"), e)
             continue
         if not raw.exists():
             continue

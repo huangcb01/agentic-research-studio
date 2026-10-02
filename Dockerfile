@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir "uv"
 # 依赖层缓存：先拷清单装依赖
 COPY pyproject.toml uv.lock README.md ./
 RUN uv venv /srv/akb/.venv \
-    && uv sync --frozen --no-install-project --extra dev
+    && uv sync --frozen --no-install-project
 
 # 再拷源码并安装本项目（editable 不需要，uv 会构建安装 app 包）
 COPY . .

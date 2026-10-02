@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 from app.agents.prompts import TLDR_SYS, WHY_YOU_SYS
@@ -9,6 +10,8 @@ from app.config import settings
 from app.core import db, llm, tasks, util
 from app.discovery import profile
 from app.discovery import sources as srcs
+
+log = logging.getLogger("kb.digest")
 
 
 def _tokens(t: str) -> list[str]:
@@ -57,7 +60,8 @@ def _llr(system: str, user: str) -> str:
     try:
         return (llm.get_cheap().chat([{"role": "system", "content": system}, {"role": "user", "content": user}],
                                      temperature=0.2).content or "").strip()
-    except Exception:
+    except Exception as e:
+        log.debug("LLR degraded (llm unavailable): %s", e)
         return ""
 
 
@@ -100,8 +104,8 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
 
             body = "\n".join(f"- {p['title']}（{p.get('score', 0)}）" for p in top[:8])
             push.send(f"每日雷达 {len(top)} 篇", body)
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("feishu push failed: %s", e)
     prog(1.0, "完成")
     return {"run_id": run_id, "count": len(top), "profile_version": prof["version"]}
 

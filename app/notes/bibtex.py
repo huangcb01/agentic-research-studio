@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import re
 
 import httpx
 
 from app.core import db
 from app.core.util import dumps, jloads, new_id, utcnow
+
+log = logging.getLogger("kb.notes.bibtex")
 
 # arXiv id：新式（2401.12345）/ 旧式（cs/0301001、q-bio.NC/0301001），允许尾部版本号 v\d+
 _ARXIV_ID = re.compile(r"^(?:\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?$", re.IGNORECASE)
@@ -71,18 +74,38 @@ def fetch_fields(source: dict) -> dict:
             fields.update({k: v for k, v in _doi(ext).items() if v})
         elif re.match(r"^97[89]\d{10}$", ext.replace("-", "")):
             fields.update({k: v for k, v in _isbn(ext.replace("-", "")).items() if v})
-    except Exception:  # 离线/网络失败 → 用元数据兜底
-        pass
+    except Exception as e:  # 离线/网络失败 → 用元数据兜底（尽力而为的补全，不阻塞导出）
+        log.debug("bibtex enrich skipped (%s): %s", ext or "-", e)
     if not fields.get("url"):
         fields["url"] = source.get("url") or ""
     return fields
 
 
 def _key(fields: dict) -> str:
-    first = (fields.get("author") or fields.get("title") or "ref").split(";")[0].strip().split()
-    surname = re.sub(r"[^a-zA-Z]", "", (first[-1] if first else "ref")).lower()
     year = re.sub(r"[^0-9]", "", str(fields.get("year") or "")) or "nd"
-    return f"{surname or 'ref'}{year}"
+    first = (fields.get("author") or fields.get("title") or "").split(";")[0].strip().split()
+    surname = re.sub(r"[^a-zA-Z]", "", (first[-1] if first else "")).lower()
+    if surname:
+        return f"{surname}{year}"
+    # 无拉丁姓名（中文作者等）→ 退回用 title 派生：保留 CJK/拉丁/数字，取前 4 字符 + year，
+    # 避免同年中文作者论文全塌缩成 refYYYY 互相冲突
+    title = re.sub(r"[^\w\u4e00-\u9fff]", "", str(fields.get("title") or ""))
+    if title:
+        return f"{title[:4]}{year}"
+    return f"ref{year}"
+
+
+def _unique_key(fields: dict, used: set[str] | None) -> str:
+    """同批导出 key 去重：base、base+b、base+c… 直到唯一，并记入 used（None 视为新集合，直接取 base）。"""
+    if used is None:
+        used = set()
+    base = _key(fields)
+    key, n = base, 2
+    while key in used:
+        key = base + (chr(ord("a") + n - 1) if n <= 26 else str(n))
+        n += 1
+    used.add(key)
+    return key
 
 
 def _etype(fields: dict, source: dict) -> str:
@@ -94,36 +117,44 @@ def _etype(fields: dict, source: dict) -> str:
     return "article"
 
 
-def to_bibtex(fields: dict, source: dict) -> str:
+def to_bibtex(fields: dict, source: dict, used: set[str] | None = None) -> str:
     etype = _etype(fields, source)
     allowed = {"title", "author", "year", "month", "journal", "booktitle", "publisher", "url", "doi", "abstract", "eprint", "archivePrefix"}
     clean = {k: v for k, v in fields.items() if v and k in allowed}
     if etype == "article" and not clean.get("journal"):
         clean["journal"] = fields.get("venue") or "arXiv preprint"
+    # eprint/archivePrefix 仅当 external_id 是 arXiv id 时写（先剥 "arxiv:" 前缀再用 _ARXIV_ID 匹配）；
+    # ISBN/DOI 等其他 external_id 不是 arXiv 号，写 eprint 会生成非法 BibTeX
     ext = fields.get("external_id") or ""
-    if ext and not ext.lower().startswith("10."):
-        clean["eprint"] = ext
+    aid = re.sub(r"(?i)^arxiv:", "", ext.strip()).strip()
+    if aid and _ARXIV_ID.match(aid):
+        clean["eprint"] = aid
         clean["archivePrefix"] = "arXiv"
     clean = {k: v for k, v in clean.items() if v}
+    key = _unique_key(fields, used)
     try:
         import pybtex.database as bdb
 
-        entry = bdb.Entry(etype, fields=clean, id=_key(fields))
+        entry = bdb.Entry(etype, fields=clean, id=key)
         return str(bdb.BibliographyData(entries=[entry])).strip()
-    except Exception:
+    except Exception as e:
+        log.debug("pybtex render failed, fallback to manual format: %s", e)
         inner = ",\n  ".join(f"{k} = {{{v}}}" for k, v in clean.items())
-        return f"@{etype}{{{_key(fields)},\n  {inner}\n}}"
+        return f"@{etype}{{{key},\n  {inner}\n}}"
 
 
-def resolve(source_id: str, refresh: bool = False) -> str:
+def resolve(source_id: str, refresh: bool = False, used: set[str] | None = None) -> str:
     """取缓存或（re）生成 BibTeX 并写 bibliography 表。
 
     refresh=True：manual/verified（人工编辑）条目不被重抓覆盖；否则删除旧行后重新生成
     （upsert 语义，行数恒定，避免无界增长）。
+    used：批量导出共享的已用 key 集合，保证整批 .bib 内 key 唯一。
     """
     if not refresh:
         row = db.one("SELECT fields, entry_type, bib_key, status FROM bibliography WHERE source_id=? ORDER BY updated_at DESC LIMIT 1", (source_id,))
         if row and row["status"] in {"auto", "verified", "manual"}:
+            if used is not None and row.get("bib_key"):
+                used.add(row["bib_key"])  # 缓存条目的 key 也占位，避免新生成条目与之撞车
             return _render_cached(row)
     else:
         row = db.one(
@@ -131,13 +162,21 @@ def resolve(source_id: str, refresh: bool = False) -> str:
             (source_id,),
         )
         if row:
+            if used is not None and row.get("bib_key"):
+                used.add(row["bib_key"])
             return _render_cached(row)
         db.x("DELETE FROM bibliography WHERE source_id=?", (source_id,))
     source = db.one("SELECT * FROM sources WHERE id=?", (source_id,))
     if not source:
         return ""
     fields = fetch_fields(source)
-    bib = to_bibtex(fields, source)
+    if used is None:
+        bib = to_bibtex(fields, source)
+        bib_key = _key(fields)  # 无共享集时 base 必未被占用
+    else:
+        before = set(used)
+        bib = to_bibtex(fields, source, used)
+        bib_key = next(iter(used - before))  # to_bibtex 本次新记入的那个 key
     db.x(
         "INSERT INTO bibliography(id, source_id, external_ref, bib_key, entry_type, fields, status, updated_at) "
         "VALUES (?,?,?,?,?,?,?,?)",
@@ -145,7 +184,7 @@ def resolve(source_id: str, refresh: bool = False) -> str:
             new_id("bib_"),
             source_id,
             source.get("external_id") or "",
-            _key(fields),
+            bib_key,
             _etype(fields, source),
             dumps(fields),
             "auto",
@@ -161,7 +200,8 @@ def _render_cached(row: dict) -> str:
 
         entry = bdb.Entry(row["entry_type"] or "misc", fields=jloads(row["fields"], {}), id=row["bib_key"] or "ref")
         return str(bdb.BibliographyData(entries=[entry])).strip()
-    except Exception:
+    except Exception as e:
+        log.debug("pybtex render failed (cached entry), fallback to title: %s", e)
         return jloads(row["fields"], {}).get("title", "")
 
 
@@ -186,5 +226,6 @@ def export(scope: dict | None = None) -> str:
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
     # 外层表须带别名 s：各条件均引用 s.id（json_each 子查询本身不变）
     rows = db.q(f"SELECT s.id FROM sources s{where}", tuple(args))
-    parts = [resolve(r["id"]) for r in rows]
+    used: set[str] = set()  # 整批共享：保证同一份 .bib 内 key 唯一
+    parts = [resolve(r["id"], used=used) for r in rows]
     return "\n\n".join(p for p in parts if p).strip() + ("\n" if rows else "")
