@@ -37,6 +37,8 @@ def _full_note_bodies(title: str, source_ids: list[str]) -> dict[str, str]:
             {"role": "user", "content": user_msg},
         ],
         temperature=0.3,
+        # thinking 模型需预留思考预算：8192 会被 reasoning 耗尽导致正文为 0（A1 验收实证）
+        max_tokens=16384,
     )
     return sections.auto_bodies(res.content or "")
 
@@ -64,5 +66,6 @@ def regenerate_section_md(md: str, key: str, source_ids: list[str]) -> str:
             {"role": "user", "content": user_msg},
         ],
         temperature=0.3,
+        max_tokens=16384,
     )
     return sections.replace_auto(md, key, res.content or "")

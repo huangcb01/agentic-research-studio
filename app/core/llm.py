@@ -31,6 +31,7 @@ class LLMResult:
     content: str | None = None
     tool_calls: list[ToolCall] = field(default_factory=list)
     usage: dict = field(default_factory=dict)
+    finish_reason: str | None = None
 
 
 class LLM:
@@ -84,7 +85,8 @@ class LLM:
             raise RuntimeError("LLM 请求失败")
         try:
             data = resp.json()
-            msg = data["choices"][0]["message"]
+            choice = data["choices"][0]
+            msg = choice["message"]
         except (KeyError, IndexError, TypeError, AttributeError, ValueError) as e:
             log.error("llm malformed response: %s", (resp.text or "")[:300])
             raise RuntimeError("LLM 返回了无法解析的响应") from e
@@ -96,7 +98,18 @@ class LLM:
             except json.JSONDecodeError:
                 args = {}
             tcs.append(ToolCall(name=fn.get("name", ""), args=args))
-        return LLMResult(content=msg.get("content"), tool_calls=tcs, usage=data.get("usage") or {})
+        content = msg.get("content")
+        finish = choice.get("finish_reason")
+        # 截断守卫：token 预算被 thinking 耗尽时 content 为空，
+        # 静默返回会让调用方落盘空洞笔记/空答案（A1 验收实证），必须显式失败
+        if finish == "length" and not content and not tcs:
+            usage = data.get("usage") or {}
+            log.error(
+                "llm output truncated with empty content: finish=%s usage=%s", finish, usage)
+            raise RuntimeError(
+                "LLM 输出被截断且无可见内容（thinking 耗尽了 token 预算），请增大 max_tokens 或精简输入")
+        return LLMResult(content=content, tool_calls=tcs,
+                         usage=data.get("usage") or {}, finish_reason=finish)
 
 
 def _agent_name(messages: list[dict]) -> str:
