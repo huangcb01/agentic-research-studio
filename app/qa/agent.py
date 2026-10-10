@@ -21,6 +21,36 @@ log = logging.getLogger("kb.qa")
 
 ANCHOR_RE = re.compile(r"\[\[@src:([A-Za-z0-9_\-]+)#(\d+)\]\]")
 
+# 行为纠偏 nudge：检索器对离题查询总会返回弱相关片段（不会 0 命中），
+# 靠"只搜索、不读、不答"的循环特征 + 连续空检索触发，把离题问题推向明确拒答。
+REFUSAL_NUDGE = ("（系统提示：你已多轮检索仍无充分依据。若现有片段不足以回答问题，"
+                 "请立即调用 answer 工具明确拒答（如「库内未找到相关依据」），不要继续检索。）")
+
+
+def _qa_nudge_state() -> dict:
+    return {"empty_streak": 0, "search_only_streak": 0}
+
+
+def _make_on_turn(state: dict):
+    def on_turn(turn: int, calls: list[tuple[str, str]]):
+        names = [n for n, _ in calls]
+        searches = [r for n, r in calls if n == "search"]
+        if names and all(n == "search" for n in names):
+            state["search_only_streak"] += 1
+            if all(r.strip() == "[]" for r in searches):
+                state["empty_streak"] += max(len(searches), 1)
+            else:
+                state["empty_streak"] = 0
+        else:
+            # 读了片段 / 列了来源 = 在消化证据，重置循环计数
+            state["search_only_streak"] = 0
+            state["empty_streak"] = 0
+        if state["empty_streak"] >= 2 or state["search_only_streak"] >= 3:
+            return REFUSAL_NUDGE
+        return None
+
+    return on_turn
+
 TOOLS = [
     {"type": "function", "function": {
         "name": "search", "description": "在库内检索片段。可多次调用、可自行改写/拆解查询。",
@@ -98,7 +128,7 @@ def ask(question: str, scope: dict | None = None, max_turns: int = 8, on_event=N
     n_sources = cnt_row["c"] if cnt_row else 0
     user = f"QUESTION: {question}\n（范围内来源数：{n_sources}。请先 search 再 answer。）"
     return run(QA_AGENT_SYS, user, TOOLS, _execute, max_turns=max_turns, on_event=on_event,
-               ctx={"scope": scope or {}}, cancel=cancel)
+               ctx={"scope": scope or {}}, cancel=cancel, on_turn=_make_on_turn(_qa_nudge_state()))
 
 
 def global_ask(question: str, on_event=None, max_turns: int = 16,

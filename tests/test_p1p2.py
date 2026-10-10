@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import time
 
+import pytest
+
 from app.core import db
 from app.ingest import pipeline
 
@@ -281,12 +283,16 @@ def test_audio_detect_and_missing_dep(client):
 
     assert parsers.detect_type("talk.mp3") == "audio"
     try:
-        parsers.parse(b"fake-audio-bytes", "talk.mp3")
-        # 若环境里装了 faster-whisper，则不应到这里
-    except RuntimeError as e:
-        assert "faster-whisper" in str(e) or "local" in str(e)
-    else:
-        import faster_whisper  # noqa: F401  # 真装了依赖：跳过离线断言
+        import faster_whisper  # noqa: F401
+        have_dep = True
+    except ImportError:
+        have_dep = False
+    if not have_dep:
+        # 依赖缺失：应给出友好的安装指引（而不是裸 ImportError）
+        with pytest.raises(RuntimeError, match=r"faster-whisper|local"):
+            parsers.parse(b"fake-audio-bytes", "talk.mp3")
+    # 依赖已安装（--extra local）：fake 字节无法转写且错误类型随 av 版本而变，
+    # 真实音频转写由集成环境覆盖，此处不再断言。
 
 
 def test_mislabeled_pdf_falls_back_to_text():

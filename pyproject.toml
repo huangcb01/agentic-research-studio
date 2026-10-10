@@ -30,6 +30,8 @@ local = [
     "sentence-transformers>=3",
     "onnxruntime>=1.18",
     "faster-whisper>=1.0",
+    # av 19 移除了 av.open 的 metadata_errors 参数，faster-whisper 1.2.1 仍无条件传入 → 音频路径全断
+    "av>=11,<19",
 ]
 
 [build-system]

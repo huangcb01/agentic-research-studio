@@ -45,3 +45,64 @@ def test_qa_scope_is_hard_constraint():
 
     rows = _json.loads(hits)
     assert all(r["source_id"] == b for r in rows), "范围外片段泄漏！"
+
+
+# ============ A1 验收修复：拒答 nudge + LLM 失败优雅降级 ============
+
+def test_nudge_state_logic():
+    """nudge 状态机：连续 2 次空检索 / 连续 3 轮只搜索（弱命中）→ 触发；读片段重置。"""
+    state = agent._qa_nudge_state()
+    on_turn = agent._make_on_turn(state)
+    assert on_turn(0, [("search", "[]")]) is None  # 第 1 次空：还早
+    assert on_turn(1, [("search", "[]")]) is not None  # 连续 2 次空 → nudge
+
+    state2 = agent._qa_nudge_state()
+    ot2 = agent._make_on_turn(state2)
+    ot2(0, [("search", "[]")])
+    ot2(1, [("read_segments", "[{...}]")])
+    assert ot2(2, [("search", "[]")]) is None  # 读过片段 → 空检索计数重置
+
+    state3 = agent._qa_nudge_state()
+    ot3 = agent._make_on_turn(state3)
+    weak = '[{"text": "弱相关"}]'
+    assert ot3(0, [("search", weak)]) is None
+    assert ot3(1, [("search", weak)]) is None
+    assert ot3(2, [("search", weak)]) is not None  # 连续 3 轮只搜索（有弱命中）→ nudge
+
+
+def test_refusal_nudge_ends_search_loop(monkeypatch):
+    """agent 一直搜索不答时，nudge 使其转入拒答，而不是耗尽轮数。"""
+    import json as _json
+
+    from app.core import llm as llm_mod
+
+    class StubLLM:
+        def chat(self, messages, tools=None, temperature=0.2, max_tokens=8192):
+            blob = _json.dumps(messages, ensure_ascii=False)
+            if "不要继续检索" in blob:  # nudge 已送达
+                return llm_mod.LLMResult(
+                    tool_calls=[llm_mod.ToolCall("answer", {"answer": "库内未找到相关依据。", "citations": []})])
+            n = sum(1 for m in messages if m.get("role") == "assistant")
+            return llm_mod.LLMResult(tool_calls=[llm_mod.ToolCall("search", {"query": f"不存在的词 {n}"})])
+
+    monkeypatch.setattr(llm_mod, "get_strong", lambda: StubLLM())
+    result = agent.ask("Kubernetes 集群怎么配置？", max_turns=4)
+    assert "未找到相关依据" in result["answer"], f"未拒答: {result['answer']!r}"
+    assert result.get("truncated") is False, "nudge 后仍耗尽轮数"
+    n_search = sum(1 for s in result["steps"] if s["name"] == "search")
+    assert n_search <= 3, f"nudge 后还在搜索: {n_search}"
+
+
+def test_graceful_llm_failure_returns_error_result(monkeypatch):
+    """LLM 网关持续失败时，agent 返回带 error 的结果（可落盘），而不是抛异常留下断档历史。"""
+    from app.core import llm as llm_mod
+
+    class BoomLLM:
+        def chat(self, messages, tools=None, temperature=0.2, max_tokens=8192):
+            raise RuntimeError("gateway 500")
+
+    monkeypatch.setattr(llm_mod, "get_strong", lambda: BoomLLM())
+    result = agent.ask("什么是强化学习？", max_turns=3)
+    assert result.get("error"), "应有 error 字段"
+    assert "回答失败" in result["answer"]
+    assert result.get("truncated") is True
