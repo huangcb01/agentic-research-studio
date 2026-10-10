@@ -77,7 +77,14 @@ def test_refusal_nudge_ends_search_loop(monkeypatch):
     from app.core import llm as llm_mod
 
     class StubLLM:
+        def __init__(self):
+            self.seen_roles: list[tuple[int, str]] = []  # (含 nudge 消息的下标, 其 role)
+
         def chat(self, messages, tools=None, temperature=0.2, max_tokens=8192):
+            self.seen_roles = [
+                (i, m.get("role", "")) for i, m in enumerate(messages)
+                if "不要继续检索" in (m.get("content") or "")
+            ]
             blob = _json.dumps(messages, ensure_ascii=False)
             if "不要继续检索" in blob:  # nudge 已送达
                 return llm_mod.LLMResult(
@@ -85,10 +92,13 @@ def test_refusal_nudge_ends_search_loop(monkeypatch):
             n = sum(1 for m in messages if m.get("role") == "assistant")
             return llm_mod.LLMResult(tool_calls=[llm_mod.ToolCall("search", {"query": f"不存在的词 {n}"})])
 
-    monkeypatch.setattr(llm_mod, "get_strong", lambda: StubLLM())
+    stub = StubLLM()
+    monkeypatch.setattr(llm_mod, "get_strong", lambda: stub)
     result = agent.ask("Kubernetes 集群怎么配置？", max_turns=4)
     assert "未找到相关依据" in result["answer"], f"未拒答: {result['answer']!r}"
     assert result.get("truncated") is False, "nudge 后仍耗尽轮数"
+    assert stub.seen_roles and all(r == "user" for _, r in stub.seen_roles), \
+        f"nudge 必须用 user 角色送达（中途 system 会被网关 400）: {stub.seen_roles}"
     n_search = sum(1 for s in result["steps"] if s["name"] == "search")
     assert n_search <= 3, f"nudge 后还在搜索: {n_search}"
 

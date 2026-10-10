@@ -94,7 +94,9 @@ def run(
                 log.warning("on_turn hook failed: %s", e)
                 nudge = None
             if nudge:
-                messages.append({"role": "system", "content": nudge})
+                # 用 user 角色：网关只允许 system 消息位于对话开头，中途 system 会 400
+                # （nudge 文本自带"系统提示"标记，语义不受角色影响）
+                messages.append({"role": "user", "content": nudge})
                 emit({"type": "nudge", "content": nudge})
     # 预算用尽
     return {"answer": "（已达最大推理轮数，未得出最终结论）", "steps": tool_log, "truncated": True}
