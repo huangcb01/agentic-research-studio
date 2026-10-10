@@ -48,3 +48,61 @@ def test_revert_file():
     gitnotes.commit("v2")
     assert gitnotes.revert_file(f"{note_id}.md", 1)
     assert "v1" in service.read_note(note_id)
+
+
+def test_import_peer_note_files_into_db():
+    """对端经 Syncthing 带来的笔记文件必须注册进 notes 表（文件是事实来源，
+    DB 是可重建缓存——A3 演练发现第二机/重建后对端笔记不可见的缺陷）。"""
+    from app.core import paths
+
+    d = paths.notes_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "n_peer01.md").write_text(
+        "---\ntitle: 对端笔记\ntype: note\nsource_ids: [src_p1, src_p2]\ncategory: \n"
+        "created: 2026-10-11T00:00:00+00:00\nupdated: 2026-10-11T01:00:00+00:00\n---\n"
+        "<!-- auto:begin:overview -->\n对端内容\n<!-- auto:end:overview -->\n",
+        encoding="utf-8",
+    )
+    # 本端已有笔记不被覆盖
+    own = service.create_note("本端", [])
+    assert service.import_note_files() == 1
+    row = db.one("SELECT * FROM notes WHERE id='n_peer01'")
+    assert row and row["title"] == "对端笔记"
+    assert row["status"] == "ready"
+    import json as _json
+
+    assert _json.loads(row["source_ids"]) == ["src_p1", "src_p2"]
+    assert row["created_at"] == "2026-10-11T00:00:00+00:00"
+    # 幂等：再跑不重复、不覆盖已有行
+    assert service.import_note_files() == 0
+    assert db.one("SELECT title FROM notes WHERE id=?", (own,))["title"] == "本端"
+
+
+def test_startup_sync_imports_peer_notes():
+    from app.core import paths
+    from app.sync import rebuild as sync_rebuild
+
+    d = paths.notes_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "n_peer02.md").write_text(
+        "---\ntitle: 重启后同步笔记\nsource_ids: []\n---\n内容\n", encoding="utf-8")
+    out = sync_rebuild.startup_sync()
+    assert db.one("SELECT 1 FROM notes WHERE id='n_peer02'"), out
+    assert out.get("notes_imported") == 1
+
+
+def test_persist_note_auto_commits_to_git():
+    """M5 要求 notes git 化、保存自动 commit（审计 + 回滚 + 三方合并 base）。
+    A3 演练实证：创建时从未 commit → 首次冲突消解 base 为空 → LLM 合并把
+    原文与本地编辑混杂。"""
+    note_id = service.create_note("自动提交测试", [])
+    md = ("---\ntitle: 自动提交测试\nsource_ids: []\n---\n"
+          "<!-- auto:begin:overview -->\n第一次保存\n<!-- auto:end:overview -->\n")
+    service.persist_note(note_id, md, "ai")
+    assert gitnotes.has_repo()
+    assert gitnotes.status_porcelain() == "", "保存后工作区应已提交（无未提交变更）"
+    assert gitnotes.log(), "保存后应有 git 提交历史"
+    # 再次保存 → 新增提交（可回滚基础）
+    service.persist_note(note_id, md.replace("第一次保存", "第二次保存"), "user")
+    hashes = [e["hash"] for e in gitnotes.log()]
+    assert len(hashes) >= 2, f"两次保存应产生 ≥2 个提交: {hashes}"

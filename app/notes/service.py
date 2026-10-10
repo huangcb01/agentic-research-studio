@@ -73,6 +73,14 @@ def persist_note(note_id: str, md: str, actor: str) -> str:
     persist_sections(note_id, doc)
     persist_vector(note_id, doc)
     versions.save_version(note_id, md, actor)
+    # git 化：保存自动 commit（M5：审计 + 回滚 + 冲突三方合并的 base）。
+    # 创建/保存/再生成/加来源都走这里；失败不阻塞保存（降级为仅本地文件）
+    try:
+        from app.sync import rebuild as sync_rebuild
+
+        sync_rebuild.note_file_sync_hook(note_id, f"note: {actor} save {note_id}")
+    except Exception as e:
+        log.warning("note git commit failed (%s): %s", note_id, e)
     return md
 
 
@@ -83,6 +91,37 @@ def create_note(title: str, source_ids: list[str], note_type: str = "note") -> s
         (note_id, title, note_rel(note_id), note_type, "", json.dumps(source_ids or [], ensure_ascii=False), "draft", db.utcnow(), db.utcnow()),
     )
     return note_id
+
+
+def import_note_files() -> int:
+    """扫描 notes/ 目录，把同步带来的对端笔记文件注册进 notes 表。
+
+    文件是唯一事实来源，DB 是可重建缓存：第二机首启 / DB 重建 / rebuild 后，
+    对端笔记必须能从文件变可见（A3 演练发现此前缺失此路径）。
+    已存在的行不覆盖；返回新注册条数。
+    """
+    d = paths.notes_dir()
+    files = sorted(d.glob("*.md")) if d.exists() else []
+    n = 0
+    for p in files:
+        nid = p.stem
+        if db.one("SELECT id FROM notes WHERE id=?", (nid,)):
+            continue
+        try:
+            md = p.read_text(encoding="utf-8")
+            meta, _ = sections.parse_frontmatter(md)
+        except Exception as e:
+            log.warning("note file import skipped %s: %s", p.name, e)
+            continue
+        db.x(
+            "INSERT INTO notes(id, title, md_path, type, category_id, source_ids, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (nid, meta.get("title", ""), note_rel(nid), meta.get("type", "note") or "note",
+             meta.get("category", "") or "",
+             json.dumps(meta.get("source_ids", []) or [], ensure_ascii=False),
+             "ready", meta.get("created") or db.utcnow(), meta.get("updated") or db.utcnow()),
+        )
+        n += 1
+    return n
 
 
 def get_doc(note_id: str) -> sections.NoteDoc | None:

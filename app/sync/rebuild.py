@@ -73,6 +73,7 @@ def rebuild_all(job_id: str = "") -> dict:
 
     # 3) 重新嵌入笔记 + 段落
     prog(0.75, "重建笔记索引")
+    imported_notes = service.import_note_files()  # 同步带来的对端笔记文件先注册进 notes 表
     notes = db.q("SELECT id FROM notes")
     for n in notes:
         doc = service.get_doc(n["id"])
@@ -80,7 +81,8 @@ def rebuild_all(job_id: str = "") -> dict:
             service.persist_sections(n["id"], doc)
             service.persist_vector(n["id"], doc)
     prog(1.0, "完成")
-    return {"sources": len(sources), "notes": len(notes), "sources_restored": restored}
+    return {"sources": len(sources), "notes": len(notes), "sources_restored": restored,
+            "notes_imported": imported_notes}
 
 
 def note_file_sync_hook(note_id: str, message: str = "note: save") -> None:
@@ -94,15 +96,17 @@ def note_file_sync_hook(note_id: str, message: str = "note: save") -> None:
 
 
 def startup_sync() -> dict:
-    """启动时：初始化仓库 → 吸收对端变更 → 解析冲突。"""
+    """启动时：初始化仓库 → 吸收对端变更 → 注册对端笔记文件 → 解析冲突。"""
     from app.agents import sync_resolver
+    from app.notes import service
     from app.sync import gitnotes
 
-    out = {"init": False, "absorbed": False, "conflicts": []}
+    out = {"init": False, "absorbed": False, "notes_imported": 0, "conflicts": []}
     try:
         gitnotes.init()
         out["init"] = True
         out["absorbed"] = gitnotes.absorb_peer_changes()
+        out["notes_imported"] = service.import_note_files()
         out["conflicts"] = sync_resolver.resolve_all()
     except Exception as e:
         out["error"] = str(e)
