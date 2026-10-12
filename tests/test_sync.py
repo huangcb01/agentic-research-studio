@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from app.agents import sync_resolver
 from app.core import db
 from app.notes import service
 from app.sync import gitnotes
@@ -31,12 +30,15 @@ def test_conflict_resolution_preserves_user_and_removes_conflict():
     d = gitnotes.repo_dir()
     (d / f"{note_id}.md.conflict-20260101").write_text(theirs, encoding="utf-8")
 
-    resolved = sync_resolver.resolve_all()
+    from app.sync import rebuild as sync_rebuild
+
+    resolved = sync_rebuild.poll_conflicts()
     assert resolved, "应消解冲突"
     md = service.read_note(note_id)
     assert "用户内容ABC必须保留" in md  # 用户区本地优先
     assert not (d / f"{note_id}.md.conflict-20260101").exists()
     assert db.one("SELECT 1 FROM events WHERE action='conflict-resolved'")
+    assert db.one("SELECT 1 FROM note_sections WHERE note_id=? AND body_md LIKE '%远端概述%'", (note_id,))
 
 
 def test_revert_file():

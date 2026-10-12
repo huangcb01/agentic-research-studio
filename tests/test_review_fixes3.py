@@ -491,7 +491,7 @@ def test_notes_gitignore_excludes_conflict_files():
 
     d = gitnotes.init()
     gi = (d / ".gitignore").read_text(encoding="utf-8")
-    assert "*.conflict-" in gi, "Syncthing 冲突残留不应被 git add -A 提交进历史"
+    assert "*.conflict-*" in gi, "Syncthing 冲突残留不应被 git add -A 提交进历史"
 
 
 def test_gitignore_backfilled_for_existing_repo():
@@ -501,7 +501,7 @@ def test_gitignore_backfilled_for_existing_repo():
     d.mkdir(parents=True, exist_ok=True)
     (d / ".gitignore").write_text("resolving.lock\n*.tmp\n", encoding="utf-8")
     gitnotes.init()
-    assert "*.conflict-" in (d / ".gitignore").read_text(encoding="utf-8"), "已存在的 .gitignore 也要补"
+    assert "*.conflict-*" in (d / ".gitignore").read_text(encoding="utf-8"), "已存在的 .gitignore 也要补"
 
 
 # ---------------- P3-25 md locator 键名 ----------------

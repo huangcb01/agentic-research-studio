@@ -106,8 +106,11 @@ def startup_sync() -> dict:
         gitnotes.init()
         out["init"] = True
         out["absorbed"] = gitnotes.absorb_peer_changes()
-        out["notes_imported"] = service.import_note_files()
+        notes_imported = service.import_note_files()
         out["conflicts"] = sync_resolver.resolve_all()
+        # 冲突合并可能改变已有笔记的正文/来源；以合并后的文件再次刷新 DB、sections 和向量缓存。
+        notes_imported += service.import_note_files()
+        out["notes_imported"] = notes_imported
     except Exception as e:
         out["error"] = str(e)
     return out
@@ -119,4 +122,8 @@ def poll_conflicts() -> list[dict]:
     from app.sync import gitnotes
 
     gitnotes.init()
-    return sync_resolver.resolve_all()
+    resolved = sync_resolver.resolve_all()
+    if resolved:
+        # 手动/定时消解后同样要刷新缓存，否则 QA 仍会看到冲突前的内容。
+        service.import_note_files()
+    return resolved
