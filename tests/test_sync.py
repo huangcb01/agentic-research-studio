@@ -41,6 +41,24 @@ def test_conflict_resolution_preserves_user_and_removes_conflict():
     assert db.one("SELECT 1 FROM note_sections WHERE note_id=? AND body_md LIKE '%远端概述%'", (note_id,))
 
 
+def test_startup_sync_resolves_before_absorbing_uncommitted_ours():
+    from app.core import paths
+    from app.sync import rebuild as sync_rebuild
+
+    note_id = service.create_note("合并顺序", [])
+    base = "---\ntitle: 合并顺序\n---\n<!-- auto:begin:overview -->\nBASE\n<!-- auto:end:overview -->\n"
+    service.persist_note(note_id, base, "ai")
+    ours = base.replace("BASE", "OURS")
+    service.write_note(note_id, ours)
+    (paths.notes_dir() / f"{note_id}.md.conflict-20260101").write_text(
+        base.replace("BASE", "THEIRS"), encoding="utf-8"
+    )
+    out = sync_rebuild.startup_sync()
+    assert out["conflicts"]
+    merged = service.read_note(note_id)
+    assert "OURS" in merged and "THEIRS" in merged
+
+
 def test_revert_file():
     note_id = service.create_note("T", [])
     service.write_note(note_id, "---\ntitle: T\n---\nv1\n")

@@ -105,9 +105,11 @@ def startup_sync() -> dict:
     try:
         gitnotes.init()
         out["init"] = True
+        # 先消解 Syncthing 冲突，再吸收普通工作区变更；否则先 commit ours 会把
+        # HEAD 当成三方合并 base，导致远端版本覆盖本地未提交的 auto 编辑。
+        out["conflicts"] = sync_resolver.resolve_all()
         out["absorbed"] = gitnotes.absorb_peer_changes()
         notes_imported = service.import_note_files()
-        out["conflicts"] = sync_resolver.resolve_all()
         # 冲突合并可能改变已有笔记的正文/来源；以合并后的文件再次刷新 DB、sections 和向量缓存。
         notes_imported += service.import_note_files()
         out["notes_imported"] = notes_imported
