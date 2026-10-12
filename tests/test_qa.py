@@ -85,6 +85,23 @@ def test_source_scope_does_not_expand_through_related_note():
     assert retrieval.scope_source_ids({"source_ids": [a]}) == [a]
 
 
+def test_global_citations_must_come_from_current_evidence_pool(monkeypatch):
+    sid = _seed("# G\n\n证据零。\n\n证据一。\n")
+    from app.core import llm as llm_mod
+    from app.qa import retrieval
+
+    hit = retrieval.search("证据零", k=1)[0]
+    monkeypatch.setattr(retrieval, "search", lambda *args, **kwargs: [hit])
+
+    class Stub:
+        def chat(self, *args, **kwargs):
+            return llm_mod.LLMResult(content=f"结论 [[@src:{sid}#1]]")
+
+    monkeypatch.setattr(llm_mod, "get_strong", lambda: Stub())
+    out = agent.global_ask("问题")
+    assert out["citations"] == []
+
+
 # ============ A1 验收修复：拒答 nudge + LLM 失败优雅降级 ============
 
 def test_nudge_state_logic():

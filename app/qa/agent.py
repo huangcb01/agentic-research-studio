@@ -220,9 +220,10 @@ def global_ask(question: str, on_event=None, max_turns: int = 16,
     emit({"type": "answer", "content": answer})
 
     cits = []
+    pool_ids = set(pool)
     for sid, seq in set(ANCHOR_RE.findall(answer)):
         row = db.one("SELECT id, text FROM segments WHERE source_id=? AND seq=?", (sid, int(seq)))
-        if row:
+        if row and row["id"] in pool_ids:
             cits.append({"segment_id": row["id"], "source_id": sid, "quote": row["text"][:120], "verified": True})
     steps.append({"name": "reduce", "args": {"segments": len(pool), "citations": len(cits)}})
     return {"answer": answer, "citations": cits, "steps": steps, "truncated": False}

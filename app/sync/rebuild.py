@@ -109,10 +109,8 @@ def startup_sync() -> dict:
         # HEAD 当成三方合并 base，导致远端版本覆盖本地未提交的 auto 编辑。
         out["conflicts"] = sync_resolver.resolve_all()
         out["absorbed"] = gitnotes.absorb_peer_changes()
-        notes_imported = service.import_note_files()
-        # 冲突合并可能改变已有笔记的正文/来源；以合并后的文件再次刷新 DB、sections 和向量缓存。
-        notes_imported += service.import_note_files()
-        out["notes_imported"] = notes_imported
+        # 在所有文件变更（包括冲突合并）完成后刷新一次缓存。
+        out["notes_imported"] = service.import_note_files()
     except Exception as e:
         out["error"] = str(e)
     return out

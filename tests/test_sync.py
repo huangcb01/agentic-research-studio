@@ -68,6 +68,19 @@ def test_merge_docs_keeps_both_sides_when_head_is_not_common_base():
     assert "OURS" in merged and "THEIRS" in merged
 
 
+def test_conflict_without_main_file_keeps_peer_note_contents():
+    from app.core import paths
+    from app.sync import rebuild as sync_rebuild
+
+    d = paths.notes_dir()
+    theirs = "---\ntitle: 对端纯用户笔记\nsource_ids: [src_peer]\n---\n## 我的批注\n远端正文\n"
+    (d / "n_missing.md.conflict-20260101").write_text(theirs, encoding="utf-8")
+    resolved = sync_rebuild.poll_conflicts()
+    assert resolved
+    assert (d / "n_missing.md").read_text(encoding="utf-8") == theirs
+    assert db.one("SELECT 1 FROM notes WHERE id='n_missing'")
+
+
 def test_revert_file():
     note_id = service.create_note("T", [])
     service.write_note(note_id, "---\ntitle: T\n---\nv1\n")
@@ -143,10 +156,23 @@ def test_startup_sync_refreshes_existing_peer_note_cache():
 
     note_id = service.create_note("旧标题", ["src_a"])
     service.persist_note(note_id, "---\ntitle: 旧标题\nsource_ids: [src_a]\n---\n旧内容\n", "user")
+    old_section_id = db.one("SELECT id FROM note_sections WHERE note_id=?", (note_id,))["id"]
     p = paths.notes_dir() / f"{note_id}.md"
     p.write_text("---\ntitle: 新标题\nsource_ids: [src_b]\n---\n新内容\n", encoding="utf-8")
     out = service.import_note_files()
     assert out == 0
     row = db.one("SELECT title, source_ids FROM notes WHERE id=?", (note_id,))
     assert row and row["title"] == "新标题" and "src_b" in row["source_ids"]
-    assert db.one("SELECT 1 FROM note_sections WHERE note_id=? AND body_md LIKE '%新内容%'", (note_id,))
+    section = db.one("SELECT id FROM note_sections WHERE note_id=?", (note_id,))
+    assert section and db.one("SELECT 1 FROM note_sections WHERE note_id=? AND body_md LIKE '%新内容%'", (note_id,))
+    assert section["id"] != old_section_id, "正文已变化时旧引用不应静默指向新正文"
+
+
+def test_note_auto_section_id_survives_user_block_insertion():
+    note_id = service.create_note("稳定小节", [])
+    md = "---\ntitle: 稳定小节\n---\n<!-- auto:begin:overview -->\n概述\n<!-- auto:end:overview -->\n"
+    service.persist_note(note_id, md, "ai")
+    old_id = db.one("SELECT id FROM note_sections WHERE note_id=? AND kind='auto' AND heading='overview'", (note_id,))["id"]
+    service.persist_note(note_id, md.replace("<!-- auto:begin:overview -->", "## 新批注\n用户内容\n\n<!-- auto:begin:overview -->"), "user")
+    new_id = db.one("SELECT id FROM note_sections WHERE note_id=? AND kind='auto' AND heading='overview'", (note_id,))["id"]
+    assert new_id == old_id

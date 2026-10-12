@@ -42,16 +42,29 @@ def persist_sections(note_id: str, doc: sections.NoteDoc) -> None:
         get_vector_store().delete_note_sections(old_ids)
     except Exception as e:
         log.warning("old note section vector cleanup failed %s: %s", note_id, e)
-    db.x("DELETE FROM note_sections WHERE note_id=?", (note_id,))
     db.x("DELETE FROM anchors WHERE note_id=?", (note_id,))
+    old_rows = db.q("SELECT id, kind, heading, body_md FROM note_sections WHERE note_id=?", (note_id,))
+    old_auto = {(r["kind"], r["heading"]): r["id"] for r in old_rows if r["kind"] == "auto"}
+    old_user = [r for r in old_rows if r["kind"] == "user"]
+    used_ids = []
     for i, b in enumerate(doc.blocks):
-        sid = util.new_id("ns_")
+        if b.kind == "auto":
+            sid = old_auto.get((b.kind, b.key))
+        else:
+            sid = next((r["id"] for r in old_user if r["body_md"] == b.body and r["id"] not in used_ids), None)
+        sid = sid or util.new_id("ns_")
+        used_ids.append(sid)
         db.x(
-            "INSERT INTO note_sections(id, note_id, seq, kind, heading, body_md, status) VALUES (?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO note_sections(id, note_id, seq, kind, heading, body_md, status) VALUES (?,?,?,?,?,?,?)",
             (sid, note_id, i, b.kind, b.key, b.body, "ok"),
         )
         if b.kind == "auto":
             anchors.sync_anchors(note_id, sid, b.body)
+    if used_ids:
+        marks = ",".join("?" * len(used_ids))
+        db.x(f"DELETE FROM note_sections WHERE note_id=? AND id NOT IN ({marks})", (note_id, *used_ids))
+    else:
+        db.x("DELETE FROM note_sections WHERE note_id=?", (note_id,))
 
 
 def persist_vector(note_id: str, doc: sections.NoteDoc) -> None:

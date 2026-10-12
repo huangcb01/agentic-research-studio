@@ -116,8 +116,13 @@ def resolve_all() -> list[dict]:
             ours = main.read_text(encoding="utf-8") if main.exists() else ""
             theirs = conflict.read_text(encoding="utf-8")
             rel = main.name
-            base = gitnotes.base_content(rel)
-            merged = merge_docs(base, ours, theirs)
+            if not ours.strip():
+                # 主文件可能被 Syncthing 删除/尚未落盘；此时没有本地用户内容可合并，
+                # 直接保留冲突副本，避免纯用户笔记或 frontmatter 被合并成空文件。
+                merged = theirs
+            else:
+                base = gitnotes.base_content(rel)
+                merged = merge_docs(base, ours, theirs)
             tmp = main.with_name(main.name + ".tmp")
             tmp.write_text(merged, encoding="utf-8")
             tmp.replace(main)  # 原子替换，避免合并写一半被读到
