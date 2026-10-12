@@ -34,8 +34,8 @@ def _qa_nudge_state() -> dict:
 def _make_on_turn(state: dict):
     def on_turn(turn: int, calls: list[tuple[str, str]]):
         names = [n for n, _ in calls]
-        searches = [r for n, r in calls if n == "search"]
-        if names and all(n == "search" for n in names):
+        searches = [r for n, r in calls if n in {"search", "search_notes"}]
+        if names and all(n in {"search", "search_notes"} for n in names):
             state["search_only_streak"] += 1
             if all(r.strip() == "[]" for r in searches):
                 state["empty_streak"] += max(len(searches), 1)

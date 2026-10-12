@@ -107,6 +107,11 @@ def test_nudge_state_logic():
     assert ot3(1, [("search", weak)]) is None
     assert ot3(2, [("search", weak)]) is not None  # 连续 3 轮只搜索（有弱命中）→ nudge
 
+    state4 = agent._qa_nudge_state()
+    ot4 = agent._make_on_turn(state4)
+    assert ot4(0, [("search_notes", "[]")]) is None
+    assert ot4(1, [("search_notes", "[]")]) is not None
+
 
 def test_refusal_nudge_ends_search_loop(monkeypatch):
     """agent 一直搜索不答时，nudge 使其转入拒答，而不是耗尽轮数。"""
