@@ -47,6 +47,25 @@ def test_qa_scope_is_hard_constraint():
     assert all(r["source_id"] == b for r in rows), "范围外片段泄漏！"
 
 
+def test_qa_can_search_and_verify_note_sections():
+    """笔记（包括用户批注所在小节）应能作为独立证据被检索和硬校验。"""
+    _seed("# 笔记检索\n\n强化学习通过奖励信号优化策略。\n")
+    note = db.one("SELECT id FROM notes ORDER BY created_at DESC LIMIT 1")
+    section = db.one(
+        "SELECT id, note_id, body_md FROM note_sections WHERE note_id=? ORDER BY seq LIMIT 1", (note["id"],)
+    )
+    from app.qa import retrieval
+
+    hits = retrieval.search_notes("强化学习", k=5)
+    assert any(h["section_id"] == section["id"] for h in hits)
+    verified = agent.verify_citations(
+        [{"note_id": note["id"], "section_id": section["id"], "quote": section["body_md"][:20]}],
+        allow=None,
+        note_allow=[note["id"]],
+    )
+    assert verified and verified[0]["verified"] is True
+
+
 # ============ A1 验收修复：拒答 nudge + LLM 失败优雅降级 ============
 
 def test_nudge_state_logic():

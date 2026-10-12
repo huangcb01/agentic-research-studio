@@ -1,6 +1,6 @@
 """QA agent：检索式工具循环 + 硬引用校验。
 
-工具：search / read_segments / list_sources / answer(终止)。
+工具：search / read_segments / search_notes / read_note_sections / list_sources / answer(终止)。
 引用校验是硬步骤：answer 的每条 citation 必须能在库内（且范围允许）重新读到原文片段，
 quote 须为该片段文本的子串，否则丢弃。
 """
@@ -62,6 +62,14 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {
             "segment_ids": {"type": "array", "items": {"type": "string"}}}, "required": ["segment_ids"]}}},
     {"type": "function", "function": {
+        "name": "search_notes", "description": "检索库内笔记正文与用户批注；返回 note_id、section_id 和正文。",
+        "parameters": {"type": "object", "properties": {
+            "query": {"type": "string"}, "k": {"type": "integer"}}, "required": ["query"]}}},
+    {"type": "function", "function": {
+        "name": "read_note_sections", "description": "按 section_id 读取笔记小节全文，用于核实笔记引用。",
+        "parameters": {"type": "object", "properties": {
+            "section_ids": {"type": "array", "items": {"type": "string"}}}, "required": ["section_ids"]}}},
+    {"type": "function", "function": {
         "name": "list_sources", "description": "列出当前范围内的来源（id 与标题）。",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
@@ -69,7 +77,9 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {
             "answer": {"type": "string"},
             "citations": {"type": "array", "items": {"type": "object", "properties": {
-                "segment_id": {"type": "string"}, "source_id": {"type": "string"}, "quote": {"type": "string"}}}}},
+                "segment_id": {"type": "string"}, "source_id": {"type": "string"},
+                "note_id": {"type": "string"}, "section_id": {"type": "string"},
+                "quote": {"type": "string"}}}}},
             "required": ["answer"]}}},
 ]
 
@@ -78,23 +88,28 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", "", (s or ""))
 
 
-def verify_citations(citations: list[dict], allow: list[str] | None) -> list[dict]:
+def verify_citations(citations: list[dict], allow: list[str] | None, note_allow: list[str] | None = None) -> list[dict]:
     ok = []
     for c in citations or []:
         sid, src = c.get("segment_id"), c.get("source_id")
-        if not sid:
-            continue
-        if allow and src not in allow:
-            continue
-        row = db.one("SELECT text, source_id FROM segments WHERE id=?", (sid,))
-        if not row:
-            continue
         quote = c.get("quote") or ""
-        if quote and _norm(quote) not in _norm(row["text"]):
-            # 硬校验：引用文本无法在片段中找到 → 丢弃（防止编造）
+        if sid:
+            if allow and src not in allow:
+                continue
+            row = db.one("SELECT text, source_id FROM segments WHERE id=?", (sid,))
+            if not row or (quote and _norm(quote) not in _norm(row["text"])):
+                continue
+            ok.append({"segment_id": sid, "source_id": row["source_id"],
+                       "quote": (quote or row["text"][:160]).strip(), "verified": True})
             continue
-        ok.append({"segment_id": sid, "source_id": row["source_id"],
-                   "quote": (c.get("quote") or row["text"][:160]).strip(), "verified": True})
+        nid, section_id = c.get("note_id"), c.get("section_id")
+        if not nid or not section_id or (note_allow and nid not in note_allow):
+            continue
+        row = db.one("SELECT note_id, body_md FROM note_sections WHERE id=? AND note_id=?", (section_id, nid))
+        if not row or (quote and _norm(quote) not in _norm(row["body_md"])):
+            continue
+        ok.append({"note_id": nid, "section_id": section_id,
+                   "quote": (quote or row["body_md"][:160]).strip(), "verified": True})
     return ok
 
 
@@ -106,16 +121,28 @@ def _execute(name: str, args: dict, ctx: dict) -> tuple[str, dict | None]:
                  "heading_path": h["heading_path"], "text": h["text"][:500]} for h in hits]
         return json.dumps(slim, ensure_ascii=False), None
     if name == "read_segments":
-        rows = retrieval.read_segments(args.get("segment_ids", []))
+        rows = retrieval.read_segments(args.get("segment_ids", []), scope=scope)
         slim = [{"segment_id": r["id"], "source_id": r["source_id"], "seq": r["seq"], "text": r["text"][:1200]} for r in rows]
+        return json.dumps(slim, ensure_ascii=False), None
+    if name == "search_notes":
+        hits = retrieval.search_notes(args.get("query", ""), k=int(args.get("k", 6)), scope=scope)
+        slim = [{"note_id": h["note_id"], "section_id": h["section_id"], "seq": h["seq"],
+                 "heading": h["heading"], "title": h["title"], "text": h["text"][:1200]} for h in hits]
+        return json.dumps(slim, ensure_ascii=False), None
+    if name == "read_note_sections":
+        rows = retrieval.read_note_sections(args.get("section_ids", []), scope=scope)
+        slim = [{"note_id": r["note_id"], "section_id": r["id"], "seq": r["seq"],
+                 "heading": r["heading"], "title": r["title"], "text": r["text"][:2000]} for r in rows]
         return json.dumps(slim, ensure_ascii=False), None
     if name == "list_sources":
         allow = retrieval.scope_source_ids(scope)
+        if allow == []:
+            return "[]", None
         rows = db.q("SELECT id, title FROM sources" + (" WHERE id IN (%s)" % ",".join("?" * len(allow)) if allow else ""),
                     tuple(allow) if allow else ())
         return json.dumps(rows, ensure_ascii=False), None
     if name == "answer":
-        verified = verify_citations(args.get("citations", []), retrieval.scope_source_ids(scope))
+        verified = verify_citations(args.get("citations", []), retrieval.scope_source_ids(scope), retrieval.scope_note_ids(scope))
         return json.dumps({"ok": True}), {"answer": args.get("answer", ""), "citations": verified}
     return json.dumps({"error": f"unknown tool {name}"}), None
 
@@ -123,10 +150,15 @@ def _execute(name: str, args: dict, ctx: dict) -> tuple[str, dict | None]:
 def ask(question: str, scope: dict | None = None, max_turns: int = 8, on_event=None,
         cancel: threading.Event | None = None) -> dict:
     allow = retrieval.scope_source_ids(scope)
-    cond = (" WHERE id IN (%s)" % ",".join("?" * len(allow))) if allow else ""
-    cnt_row = db.one(f"SELECT COUNT(*) c FROM sources{cond}", tuple(allow) if allow else ())
-    n_sources = cnt_row["c"] if cnt_row else 0
-    user = f"QUESTION: {question}\n（范围内来源数：{n_sources}。请先 search 再 answer。）"
+    if allow == []:
+        n_sources = 0
+    else:
+        cond = (" WHERE id IN (%s)" % ",".join("?" * len(allow))) if allow else ""
+        cnt_row = db.one(f"SELECT COUNT(*) c FROM sources{cond}", tuple(allow) if allow else ())
+        n_sources = cnt_row["c"] if cnt_row else 0
+    note_scope = retrieval.scope_note_ids(scope)
+    n_notes = len(note_scope) if note_scope is not None else len(db.q("SELECT id FROM notes"))
+    user = f"QUESTION: {question}\n（范围内来源数：{n_sources}，笔记数：{n_notes}。请先 search 或 search_notes 再 answer。）"
     return run(QA_AGENT_SYS, user, TOOLS, _execute, max_turns=max_turns, on_event=on_event,
                ctx={"scope": scope or {}}, cancel=cancel, on_turn=_make_on_turn(_qa_nudge_state()))
 

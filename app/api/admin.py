@@ -21,7 +21,7 @@ _MASKED = {
 }
 # 注意：is_primary 不可编辑——主从必须是每机 .env 配置，写进同步的 settings.json 会造成双主
 _EDITABLE = {
-    "arxiv_categories", "digest_size", "arxiv_daily_limit", "embed_mode", "embed_model",
+    "arxiv_categories", "digest_size", "arxiv_daily_limit", "embed_mode", "embed_model", "rerank_candidates",
     "radar_cron", "weekly_cron", "lint_cron", "s2_api_key",
     "radar_sources", "radar_ignore_globs", "push_feishu_webhook",
 }

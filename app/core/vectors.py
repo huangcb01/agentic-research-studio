@@ -60,7 +60,8 @@ class OllamaEmbedder(Embedder):
     def __init__(self, base_url: str, model: str):
         import httpx
 
-        self._h = httpx.Client(timeout=120)
+        # 连接失败应尽快进入 hash fallback，避免离线/服务未启动时每次入库阻塞两分钟。
+        self._h = httpx.Client(timeout=httpx.Timeout(120.0, connect=5.0, pool=5.0))
         self.base = base_url.rstrip("/")
         self.model = model
 
@@ -80,7 +81,7 @@ class OpenAIEmbedder(Embedder):
     def __init__(self, base_url: str, api_key: str, model: str):
         import httpx
 
-        self._h = httpx.Client(timeout=120)
+        self._h = httpx.Client(timeout=httpx.Timeout(120.0, connect=5.0, pool=5.0))
         self.base = base_url.rstrip("/")
         self.key = api_key
         self.model = model
@@ -298,9 +299,15 @@ class VectorStore:
             return False
         return True
 
-    def _vector_search(self, t, vector: list[float], limit: int) -> list[dict]:
+    def _vector_search(self, t, vector: list[float], limit: int, source_ids: list[str] | None = None) -> list[dict]:
         """显式 cosine 度量（LanceDB 默认度量不能靠隐式假设），供三个 search_* 共用。"""
-        return t.search(vector).metric("cosine").limit(limit).to_list()
+        query = t.search(vector).metric("cosine")
+        if source_ids is not None:
+            if not source_ids:
+                return []
+            ids = ",".join("'" + sid.replace("'", "''") + "'" for sid in source_ids)
+            query = query.where(f"source_id IN ({ids})", prefilter=True)
+        return query.limit(limit).to_list()
 
     def search_segments(self, vector: list[float], k: int = 20, source_ids: list[str] | None = None) -> list[dict]:
         t = self._table("segments")
@@ -308,11 +315,26 @@ class VectorStore:
             return []
         if not self._query_dim_ok(t, vector):
             return []
-        res = self._vector_search(t, vector, k * 4)
-        if source_ids is not None:
-            allow = set(source_ids)
-            res = [r for r in res if r.get("source_id") in allow]
-        return res[:k]
+        return self._vector_search(t, vector, k, source_ids=source_ids)
+
+    def upsert_note_sections(self, rows: list[dict]) -> None:
+        """小节向量表沿用 segments schema，source_id 在此表中表示 note_id。"""
+        if rows:
+            self._replace(self._table("note_sections"), rows)
+
+    def delete_note_sections(self, ids: list[str]) -> None:
+        if not ids or not self.has_table("note_sections"):
+            return
+        with self._lock:
+            self.db.open_table("note_sections").delete(f"id IN ({','.join(repr(i) for i in ids)})")
+
+    def search_note_sections(self, vector: list[float], k: int = 10, note_ids: list[str] | None = None) -> list[dict]:
+        if note_ids == [] or not self.has_table("note_sections"):
+            return []
+        t = self.db.open_table("note_sections")
+        if t.count_rows() == 0 or not self._query_dim_ok(t, vector):
+            return []
+        return self._vector_search(t, vector, k, source_ids=note_ids)
 
     def upsert_notes(self, rows: list[dict]) -> None:
         """rows: [{id, vector, title}]"""

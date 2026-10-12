@@ -3,6 +3,7 @@
 完整说明见 .env.example 与 docs/PLAN.md 第 4 节。
 """
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -28,6 +29,8 @@ class Settings(BaseSettings):
     embed_model: str = "bge-m3"
     ollama_base_url: str = "http://127.0.0.1:11434"
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    # 重排是端到端检索的主要耗时来源；先用少量高质量候选控制延迟。
+    rerank_candidates: int = Field(default=12, ge=1, le=120)
 
     # --- 部署 / 同步 ---
     # 只有主节点跑每日雷达等定时任务（双机一主一从）

@@ -24,7 +24,7 @@ def rebuild_all(job_id: str = "") -> dict:
     # 1) 清空派生数据
     db.x("DELETE FROM segments")
     # 直接删除向量表以彻底重建
-    for name in ("segments", "notes", "titles"):
+    for name in ("segments", "notes", "titles", "note_sections"):
         try:
             if name in vs._tables():
                 vs.db.drop_table(name)

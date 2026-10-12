@@ -14,6 +14,9 @@ const fmtLoc = (loc) => {
   } catch { return String(loc).slice(0, 40); }
 };
 function citeChip(c) {
+  if (c.note_id && c.section_id) {
+    return `<a class="cite" href="#/notes/${esc(c.note_id)}?section=${esc(c.section_id)}" title="${esc((c.quote || "").slice(0, 120))}">[笔记#${esc(String(c.section_id).slice(-6))}]</a>`;
+  }
   const sid = c.source_id || "";
   const seq = c.seq ?? (String(c.segment_id || "").split("-").pop() || "");
   const tip = c.quote || c.text || "";
@@ -213,14 +216,15 @@ function setFM(md, key, value) {
   return lines.join("\n");
 }
 
-function renderNote(md) {
+function renderNote(md, sectionIds = []) {
   const { meta, body } = splitFrontmatter(md);
   let html = "";
   const re = /<!--\s*auto:begin:([A-Za-z0-9_]+)\s*-->([\s\S]*?)<!--\s*auto:end:\1\s*-->/g;
-  let pos = 0, m;
+  let pos = 0, m, autoIndex = 0;
   while ((m = re.exec(body))) {
     if (m.index > pos) html += mdToHtml(body.slice(pos, m.index));
-    html += `<section class="ablock" data-key="${m[1]}">
+    const sectionId = sectionIds[autoIndex++] || "";
+    html += `<section class="ablock" data-key="${m[1]}"${sectionId ? ` id="note-section-${esc(sectionId)}"` : ""}>
       <div class="ablock-h"><span class="who">AI · ${esc(AUTO_LABELS[m[1]] || m[1])}</span>
       <button type="button" class="btn mini" data-regen="${m[1]}">重写</button></div>
       <div class="ablock-b">${mdToHtml(m[2].trim())}</div>
@@ -262,7 +266,7 @@ async function route() {
     else if (name === "sources" && !id) await viewSources();
     else if (name === "sources") await viewSourceDetail(id, new URLSearchParams(queryPart || ""));
     else if (name === "notes" && !id) await viewNotes(new URLSearchParams(queryPart || ""));
-    else if (name === "notes") await viewNote(id);
+    else if (name === "notes") await viewNote(id, new URLSearchParams(queryPart || ""));
     else if (name === "cats") await viewCats();
     else if (name === "qa") await viewQA();
     else if (name === "research") await viewResearch();

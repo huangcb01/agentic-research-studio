@@ -302,6 +302,22 @@ CREATE INDEX IF NOT EXISTS idx_highlights_source ON pdf_highlights(source_id);
     ),
     # source_ids 落列：文件 frontmatter 仍是事实来源，列是可重建缓存（回填见 notes/service.backfill_source_ids）
     (6, "ALTER TABLE notes ADD COLUMN source_ids TEXT DEFAULT '[]';"),
+    (7, """
+CREATE VIRTUAL TABLE IF NOT EXISTS note_sections_fts USING fts5(
+    body_md, content='note_sections', content_rowid='rowid', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS note_sections_ai AFTER INSERT ON note_sections BEGIN
+    INSERT INTO note_sections_fts(rowid, body_md) VALUES (new.rowid, new.body_md);
+END;
+CREATE TRIGGER IF NOT EXISTS note_sections_ad AFTER DELETE ON note_sections BEGIN
+    INSERT INTO note_sections_fts(note_sections_fts, rowid, body_md) VALUES ('delete', old.rowid, old.body_md);
+END;
+CREATE TRIGGER IF NOT EXISTS note_sections_au AFTER UPDATE ON note_sections BEGIN
+    INSERT INTO note_sections_fts(note_sections_fts, rowid, body_md) VALUES ('delete', old.rowid, old.body_md);
+    INSERT INTO note_sections_fts(rowid, body_md) VALUES (new.rowid, new.body_md);
+END;
+INSERT INTO note_sections_fts(note_sections_fts) VALUES ('rebuild');
+"""),
 ]
 
 FTS_AVAILABLE = True
@@ -377,7 +393,7 @@ def init_db() -> None:
         try:
             conn.executescript(sql)
         except sqlite3.OperationalError as e:
-            if version == 2:
+            if version in (2, 7):
                 # FTS5 / trigram 不可用时降级，跳过该迁移
                 conn.rollback()
                 FTS_AVAILABLE = False
@@ -439,11 +455,15 @@ def record_event(actor: str, action: str, target: str = "", payload: dict | None
     )
 
 
-def fts_search_segments(match: str, limit: int = 20) -> list[dict]:
+def fts_search_segments(match: str, limit: int = 20, source_ids: list[str] | None = None) -> list[dict]:
     """关键词检索 segments：优先 trigram FTS5，短查询或无 FTS 时退化为 LIKE。"""
     match = (match or "").strip()
     if not match:
         return []
+    if source_ids == []:
+        return []
+    cond = " AND s.source_id IN (%s)" % ",".join("?" * len(source_ids)) if source_ids else ""
+    args = tuple(source_ids or [])
     if FTS_AVAILABLE and len(match) >= 3:
         safe = f'"{match.replace(chr(34), "")}"'
         try:
@@ -451,14 +471,37 @@ def fts_search_segments(match: str, limit: int = 20) -> list[dict]:
                 """
                 SELECT s.*, bm25(segments_fts) AS rank FROM segments_fts
                 JOIN segments s ON s.rowid = segments_fts.rowid
-                WHERE segments_fts MATCH ? ORDER BY rank LIMIT ?
-                """,
-                (safe, limit),
+                WHERE segments_fts MATCH ?
+                """ + cond + " ORDER BY rank LIMIT ?",
+                (safe, *args, limit),
             )
         except sqlite3.OperationalError:
             pass
     # LIKE 兜底（FTS 缺失 / 过短查询 / 分词无命中）
     return q(
-        "SELECT *, 0.0 AS rank FROM segments WHERE text LIKE ? LIMIT ?",
-        (f"%{match}%", limit),
+        "SELECT s.*, 0.0 AS rank FROM segments s WHERE text LIKE ?" + cond + " LIMIT ?",
+        (f"%{match}%", *args, limit),
+    )
+
+
+def fts_search_note_sections(match: str, limit: int = 20, note_ids: list[str] | None = None) -> list[dict]:
+    match = (match or "").strip()
+    if not match or note_ids == []:
+        return []
+    cond = " AND ns.note_id IN (%s)" % ",".join("?" * len(note_ids)) if note_ids else ""
+    args = tuple(note_ids or [])
+    if FTS_AVAILABLE and len(match) >= 3:
+        try:
+            return q(
+                "SELECT ns.*, n.title, bm25(note_sections_fts) AS rank FROM note_sections_fts "
+                "JOIN note_sections ns ON ns.rowid=note_sections_fts.rowid JOIN notes n ON n.id=ns.note_id "
+                "WHERE note_sections_fts MATCH ?" + cond + " ORDER BY rank LIMIT ?",
+                (f'"{match.replace(chr(34), "")}"', *args, limit),
+            )
+        except sqlite3.OperationalError:
+            pass
+    return q(
+        "SELECT ns.*, n.title, 0.0 AS rank FROM note_sections ns JOIN notes n ON n.id=ns.note_id "
+        "WHERE ns.body_md LIKE ?" + cond + " ORDER BY ns.note_id, ns.seq LIMIT ?",
+        (f"%{match}%", *args, limit),
     )

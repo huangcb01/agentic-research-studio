@@ -39,6 +39,8 @@ def _run(job_id: str, fn, args: tuple, kwargs: dict) -> None:
             "UPDATE jobs SET status='failed', log=?, finished_at=? WHERE id=?",
             (f"{e}\n{traceback.format_exc(limit=5)}", db.utcnow(), job_id),
         )
+    finally:
+        db.close_conn()
 
 
 def set_progress(job_id: str, progress: float, log_line: str = "") -> None:

@@ -37,6 +37,11 @@ def write_note(note_id: str, md: str) -> None:
 # ---------------- 持久化 ----------------
 
 def persist_sections(note_id: str, doc: sections.NoteDoc) -> None:
+    old_ids = [r["id"] for r in db.q("SELECT id FROM note_sections WHERE note_id=?", (note_id,))]
+    try:
+        get_vector_store().delete_note_sections(old_ids)
+    except Exception as e:
+        log.warning("old note section vector cleanup failed %s: %s", note_id, e)
     db.x("DELETE FROM note_sections WHERE note_id=?", (note_id,))
     db.x("DELETE FROM anchors WHERE note_id=?", (note_id,))
     for i, b in enumerate(doc.blocks):
@@ -57,6 +62,13 @@ def persist_vector(note_id: str, doc: sections.NoteDoc) -> None:
         vs = get_vector_store()
         vs.delete_notes([note_id])
         vs.upsert_notes([{"id": note_id, "vector": [float(x) for x in vec], "title": doc.frontmatter.get("title", "")}])
+        rows = db.q("SELECT id, seq, body_md FROM note_sections WHERE note_id=? AND trim(body_md) != ''", (note_id,))
+        if rows:
+            vecs = get_embedder().embed([f"{doc.frontmatter.get('title', '')}\n{r['body_md']}" for r in rows])
+            vs.upsert_note_sections([
+                {"id": r["id"], "source_id": note_id, "seq": r["seq"], "vector": [float(x) for x in v]}
+                for r, v in zip(rows, vecs, strict=True)
+            ])
     except Exception as e:
         log.warning("note vector persist failed %s: %s", note_id, e)
 

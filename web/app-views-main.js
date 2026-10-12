@@ -354,7 +354,7 @@ function _onBeforeUnload(e) {
   e.returnValue = "有未保存的笔记修改";
 }
 
-async function viewNote(id) {
+async function viewNote(id, qs = new URLSearchParams()) {
   const d = await api("/api/notes/" + id);
   const cats = await api("/api/categories/tree");
   noteState.id = id;
@@ -389,13 +389,15 @@ async function viewNote(id) {
   const ta = $("#md-editor"), prev = $("#prev");
   ta.value = d.md;
   const render = () => {
-    prev.innerHTML = renderNote(ta.value);
+    prev.innerHTML = renderNote(ta.value, (d.sections || []).map((s) => s.id));
     const dirty = ta.value !== noteState.md;
     $("#dirty-flag").textContent = dirty ? "（未保存）" : "";
     if (dirty && !_beforeUnloadBound) { window.addEventListener("beforeunload", _onBeforeUnload); _beforeUnloadBound = true; }
     else if (!dirty && _beforeUnloadBound) { window.removeEventListener("beforeunload", _onBeforeUnload); _beforeUnloadBound = false; }
   };
   render();
+  const targetSection = qs.get("section");
+  if (targetSection) setTimeout(() => document.querySelector(`#note-section-${CSS.escape(targetSection)}`)?.scrollIntoView({ block: "center" }), 0);
   ta.addEventListener("input", render);
 
   $("#nt-view").onchange = (e) => {

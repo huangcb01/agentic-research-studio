@@ -48,6 +48,7 @@ def get_note(note_id: str):
         "md": md,
         "frontmatter": doc.frontmatter,
         "blocks": [{"kind": b.kind, "key": b.key, "body": b.body} for b in doc.blocks],
+        "sections": db.q("SELECT id, seq, kind, heading FROM note_sections WHERE note_id=? ORDER BY seq", (note_id,)),
         "anchors": anchors.resolve(md),
         "versions": versions.list_versions(note_id),
     }
@@ -129,6 +130,7 @@ def delete_note(note_id: str):
 
     if not db.one("SELECT id FROM notes WHERE id=?", (note_id,)):
         raise HTTPException(404, "note not found")
+    get_vector_store().delete_note_sections([r["id"] for r in db.q("SELECT id FROM note_sections WHERE note_id=?", (note_id,))])
     get_vector_store().delete_notes([note_id])
     p = service.note_path(note_id)
     if p.exists():
