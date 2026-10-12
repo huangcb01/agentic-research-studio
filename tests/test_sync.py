@@ -219,3 +219,24 @@ def test_deleted_note_cleanup_removes_category_item():
     service.note_path(note_id).unlink()
     service.import_note_files()
     assert db.one("SELECT 1 FROM category_items WHERE item_kind='note' AND item_id=?", (note_id,)) is None
+
+
+def test_note_import_preserves_db_category_when_frontmatter_is_empty():
+    note_id = service.create_note("保留分类", [])
+    service.persist_note(note_id, "---\ntitle: 保留分类\ncategory: \n---\n正文\n", "user")
+    db.x("INSERT INTO categories(id, name, slug, ts) VALUES ('cat_keep','保留测试','keep-test',?)", (db.utcnow(),))
+    db.x("UPDATE notes SET category_id='cat_keep' WHERE id=?", (note_id,))
+    service.import_note_files()
+    assert db.one("SELECT category_id FROM notes WHERE id=?", (note_id,))["category_id"] == "cat_keep"
+
+
+def test_delete_source_removes_category_item(client):
+    from app.ingest import pipeline
+
+    prepared = pipeline.prepare("# 来源删除\n\n内容\n".encode(), "delete-source.md")
+    out = pipeline.run_ingest(prepared["source_id"], prepared["parsed"])
+    sid = out["source_id"]
+    db.x("INSERT INTO categories(id, name, slug, ts) VALUES ('cat_src','来源删除测试','source-delete-test',?)", (db.utcnow(),))
+    db.x("INSERT INTO category_items(category_id, item_kind, item_id, origin) VALUES ('cat_src','source',?, 'user')", (sid,))
+    assert client.delete(f"/api/sources/{sid}").status_code == 200
+    assert db.one("SELECT 1 FROM category_items WHERE item_kind='source' AND item_id=?", (sid,)) is None

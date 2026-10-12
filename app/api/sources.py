@@ -257,6 +257,8 @@ def merge(source_id: str, body: dict):
     if not src or not dst or src["id"] == dst["id"]:
         raise HTTPException(400, "invalid merge")
     n = pipeline.reindex_source(dst["id"])
+    db.x("DELETE FROM category_items WHERE item_kind='source' AND item_id=?", (src["id"],))
+    db.x("DELETE FROM pdf_highlights WHERE source_id=?", (src["id"],))
     db.x("DELETE FROM sources WHERE id=?", (src["id"],))
     try:
         from app.sync import sidecar
@@ -352,6 +354,8 @@ def delete_source(source_id: str):
     seg_ids = [r["id"] for r in db.q("SELECT id FROM segments WHERE source_id=?", (source_id,))]
     vs.delete_segments(seg_ids)
     vs.delete_titles([source_id])
+    db.x("DELETE FROM category_items WHERE item_kind='source' AND item_id=?", (source_id,))
+    db.x("DELETE FROM pdf_highlights WHERE source_id=?", (source_id,))
     db.x("DELETE FROM sources WHERE id=?", (source_id,))
     try:
         from app.sync import sidecar

@@ -102,6 +102,14 @@ def test_global_citations_must_come_from_current_evidence_pool(monkeypatch):
     assert out["citations"] == []
 
 
+def test_scoped_citations_must_come_from_current_tool_evidence():
+    sid = _seed("# 范围\n\n可引用片段。\n")
+    assert agent.verify_citations(
+        [{"segment_id": f"{sid}-0", "source_id": sid, "quote": "可引用"}],
+        allow=[sid], evidence_segments=set(),
+    ) == []
+
+
 # ============ A1 验收修复：拒答 nudge + LLM 失败优雅降级 ============
 
 def test_nudge_state_logic():

@@ -88,12 +88,15 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", "", (s or ""))
 
 
-def verify_citations(citations: list[dict], allow: list[str] | None, note_allow: list[str] | None = None) -> list[dict]:
+def verify_citations(citations: list[dict], allow: list[str] | None, note_allow: list[str] | None = None,
+                     evidence_segments: set[str] | None = None, evidence_notes: set[str] | None = None) -> list[dict]:
     ok = []
     for c in citations or []:
         sid, src = c.get("segment_id"), c.get("source_id")
         quote = c.get("quote") or ""
         if sid:
+            if evidence_segments is not None and sid not in evidence_segments:
+                continue
             row = db.one("SELECT text, source_id FROM segments WHERE id=?", (sid,))
             if not row or (quote and _norm(quote) not in _norm(row["text"])):
                 continue
@@ -103,6 +106,8 @@ def verify_citations(citations: list[dict], allow: list[str] | None, note_allow:
                        "quote": (quote or row["text"][:160]).strip(), "verified": True})
             continue
         nid, section_id = c.get("note_id"), c.get("section_id")
+        if evidence_notes is not None and section_id not in evidence_notes:
+            continue
         if not nid or not section_id or (note_allow is not None and nid not in note_allow):
             continue
         row = db.one("SELECT note_id, body_md FROM note_sections WHERE id=? AND note_id=?", (section_id, nid))
@@ -117,20 +122,24 @@ def _execute(name: str, args: dict, ctx: dict) -> tuple[str, dict | None]:
     scope = ctx.get("scope") or {}
     if name == "search":
         hits = retrieval.search(args.get("query", ""), k=int(args.get("k", 6)), scope=scope)
+        ctx.setdefault("evidence_segments", set()).update(h["segment_id"] for h in hits)
         slim = [{"segment_id": h["segment_id"], "source_id": h["source_id"], "seq": h["seq"],
                  "heading_path": h["heading_path"], "text": h["text"][:500]} for h in hits]
         return json.dumps(slim, ensure_ascii=False), None
     if name == "read_segments":
         rows = retrieval.read_segments(args.get("segment_ids", []), scope=scope)
+        ctx.setdefault("evidence_segments", set()).update(r["id"] for r in rows)
         slim = [{"segment_id": r["id"], "source_id": r["source_id"], "seq": r["seq"], "text": r["text"][:1200]} for r in rows]
         return json.dumps(slim, ensure_ascii=False), None
     if name == "search_notes":
         hits = retrieval.search_notes(args.get("query", ""), k=int(args.get("k", 6)), scope=scope)
+        ctx.setdefault("evidence_notes", set()).update(h["section_id"] for h in hits)
         slim = [{"note_id": h["note_id"], "section_id": h["section_id"], "seq": h["seq"],
                  "heading": h["heading"], "title": h["title"], "text": h["text"][:1200]} for h in hits]
         return json.dumps(slim, ensure_ascii=False), None
     if name == "read_note_sections":
         rows = retrieval.read_note_sections(args.get("section_ids", []), scope=scope)
+        ctx.setdefault("evidence_notes", set()).update(r["id"] for r in rows)
         slim = [{"note_id": r["note_id"], "section_id": r["id"], "seq": r["seq"],
                  "heading": r["heading"], "title": r["title"], "text": r["text"][:2000]} for r in rows]
         return json.dumps(slim, ensure_ascii=False), None
@@ -142,7 +151,10 @@ def _execute(name: str, args: dict, ctx: dict) -> tuple[str, dict | None]:
                     tuple(allow) if allow else ())
         return json.dumps(rows, ensure_ascii=False), None
     if name == "answer":
-        verified = verify_citations(args.get("citations", []), retrieval.scope_source_ids(scope), retrieval.scope_note_ids(scope))
+        verified = verify_citations(
+            args.get("citations", []), retrieval.scope_source_ids(scope), retrieval.scope_note_ids(scope),
+            ctx.get("evidence_segments"), ctx.get("evidence_notes"),
+        )
         return json.dumps({"ok": True}), {"answer": args.get("answer", ""), "citations": verified}
     return json.dumps({"error": f"unknown tool {name}"}), None
 

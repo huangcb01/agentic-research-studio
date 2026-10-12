@@ -156,11 +156,12 @@ def import_note_files() -> int:
         except Exception as e:
             log.warning("note file import skipped %s: %s", p.name, e)
             continue
-        existing = db.one("SELECT id FROM notes WHERE id=?", (nid,))
+        existing = db.one("SELECT id, category_id FROM notes WHERE id=?", (nid,))
         if existing:
+            category_id = meta.get("category") or existing["category_id"] or ""
             db.x(
                 "UPDATE notes SET title=?, type=?, category_id=?, source_ids=?, status='ready', updated_at=? WHERE id=?",
-                (meta.get("title", ""), meta.get("type", "note") or "note", meta.get("category", "") or "",
+                (meta.get("title", ""), meta.get("type", "note") or "note", category_id,
                  json.dumps(meta.get("source_ids", []) or [], ensure_ascii=False),
                  meta.get("updated") or db.utcnow(), nid),
             )
