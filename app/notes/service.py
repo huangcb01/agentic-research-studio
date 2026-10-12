@@ -44,12 +44,16 @@ def persist_sections(note_id: str, doc: sections.NoteDoc) -> None:
         log.warning("old note section vector cleanup failed %s: %s", note_id, e)
     db.x("DELETE FROM anchors WHERE note_id=?", (note_id,))
     old_rows = db.q("SELECT id, kind, heading, body_md FROM note_sections WHERE note_id=?", (note_id,))
-    old_auto = {(r["kind"], r["heading"]): r["id"] for r in old_rows if r["kind"] == "auto"}
+    old_auto: dict[tuple[str, str], list[str]] = {}
+    for row in old_rows:
+        if row["kind"] == "auto":
+            old_auto.setdefault((row["kind"], row["heading"]), []).append(row["id"])
     old_user = [r for r in old_rows if r["kind"] == "user"]
     used_ids = []
     for i, b in enumerate(doc.blocks):
         if b.kind == "auto":
-            sid = old_auto.get((b.kind, b.key))
+            candidates = old_auto.get((b.kind, b.key), [])
+            sid = candidates.pop(0) if candidates else None
         else:
             sid = next((r["id"] for r in old_user if r["body_md"] == b.body and r["id"] not in used_ids), None)
         sid = sid or util.new_id("ns_")

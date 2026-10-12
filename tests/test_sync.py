@@ -176,3 +176,18 @@ def test_note_auto_section_id_survives_user_block_insertion():
     service.persist_note(note_id, md.replace("<!-- auto:begin:overview -->", "## 新批注\n用户内容\n\n<!-- auto:begin:overview -->"), "user")
     new_id = db.one("SELECT id FROM note_sections WHERE note_id=? AND kind='auto' AND heading='overview'", (note_id,))["id"]
     assert new_id == old_id
+
+
+def test_duplicate_auto_blocks_keep_distinct_section_ids():
+    note_id = service.create_note("重复自动块", [])
+    md = (
+        "---\ntitle: 重复自动块\n---\n"
+        "<!-- auto:begin:overview -->\n第一块\n<!-- auto:end:overview -->\n"
+        "<!-- auto:begin:overview -->\n第二块\n<!-- auto:end:overview -->\n"
+    )
+    service.persist_note(note_id, md, "user")
+    rows = db.q("SELECT id, body_md FROM note_sections WHERE note_id=? ORDER BY seq", (note_id,))
+    assert len(rows) == 2 and len({r["id"] for r in rows}) == 2
+    service.persist_note(note_id, md, "user")
+    rows = db.q("SELECT id, body_md FROM note_sections WHERE note_id=? ORDER BY seq", (note_id,))
+    assert len(rows) == 2 and {r["body_md"].strip() for r in rows} == {"第一块", "第二块"}
