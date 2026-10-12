@@ -220,10 +220,13 @@ function renderNote(md, sectionIds = []) {
   const { meta, body } = splitFrontmatter(md);
   let html = "";
   const re = /<!--\s*auto:begin:([A-Za-z0-9_]+)\s*-->([\s\S]*?)<!--\s*auto:end:\1\s*-->/g;
-  let pos = 0, m, autoIndex = 0;
+  let pos = 0, m, blockIndex = 0;
   while ((m = re.exec(body))) {
-    if (m.index > pos) html += mdToHtml(body.slice(pos, m.index));
-    const sectionId = sectionIds[autoIndex++] || "";
+    if (m.index > pos && body.slice(pos, m.index).trim()) {
+      const userId = sectionIds[blockIndex++] || "";
+      html += `<section class="ublock"${userId ? ` id="note-section-${esc(userId)}"` : ""}>${mdToHtml(body.slice(pos, m.index))}</section>`;
+    }
+    const sectionId = sectionIds[blockIndex++] || "";
     html += `<section class="ablock" data-key="${m[1]}"${sectionId ? ` id="note-section-${esc(sectionId)}"` : ""}>
       <div class="ablock-h"><span class="who">AI · ${esc(AUTO_LABELS[m[1]] || m[1])}</span>
       <button type="button" class="btn mini" data-regen="${m[1]}">重写</button></div>
@@ -231,7 +234,10 @@ function renderNote(md, sectionIds = []) {
     </section>`;
     pos = m.index + m[0].length;
   }
-  html += mdToHtml(body.slice(pos));
+  if (body.slice(pos).trim()) {
+    const userId = sectionIds[blockIndex++] || "";
+    html += `<section class="ublock"${userId ? ` id="note-section-${esc(userId)}"` : ""}>${mdToHtml(body.slice(pos))}</section>`;
+  }
   return html;
 }
 

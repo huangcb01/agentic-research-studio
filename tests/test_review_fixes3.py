@@ -476,6 +476,13 @@ def test_frontend_editor_beforeunload_guard():
     assert "beforeunload" in js, "编辑器有未保存标记但离开页面无确认，切走即丢"
 
 
+def test_frontend_note_citations_anchor_user_sections():
+    core = (ROOT / "web" / "app-core.js").read_text(encoding="utf-8")
+    main = (ROOT / "web" / "app-views-main.js").read_text(encoding="utf-8")
+    assert "class=\"ublock\"" in core and "sectionIds[blockIndex++]" in core
+    assert "d.sections || []).map((s) => s.id)" in main
+
+
 # ---------------- P3-24 gitignore 冲突残留 ----------------
 
 

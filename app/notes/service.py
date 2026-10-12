@@ -110,29 +110,40 @@ def import_note_files() -> int:
 
     文件是唯一事实来源，DB 是可重建缓存：第二机首启 / DB 重建 / rebuild 后，
     对端笔记必须能从文件变可见（A3 演练发现此前缺失此路径）。
-    已存在的行不覆盖；返回新注册条数。
+    已存在的行也刷新 metadata、sections 和向量；返回新注册条数。
     """
     d = paths.notes_dir()
     files = sorted(d.glob("*.md")) if d.exists() else []
     n = 0
     for p in files:
         nid = p.stem
-        if db.one("SELECT id FROM notes WHERE id=?", (nid,)):
-            continue
         try:
             md = p.read_text(encoding="utf-8")
             meta, _ = sections.parse_frontmatter(md)
         except Exception as e:
             log.warning("note file import skipped %s: %s", p.name, e)
             continue
-        db.x(
-            "INSERT INTO notes(id, title, md_path, type, category_id, source_ids, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            (nid, meta.get("title", ""), note_rel(nid), meta.get("type", "note") or "note",
-             meta.get("category", "") or "",
-             json.dumps(meta.get("source_ids", []) or [], ensure_ascii=False),
-             "ready", meta.get("created") or db.utcnow(), meta.get("updated") or db.utcnow()),
-        )
-        n += 1
+        row = db.one("SELECT id FROM notes WHERE id=?", (nid,))
+        if row:
+            db.x(
+                "UPDATE notes SET title=?, type=?, category_id=?, source_ids=?, status='ready', updated_at=? WHERE id=?",
+                (meta.get("title", ""), meta.get("type", "note") or "note", meta.get("category", "") or "",
+                 json.dumps(meta.get("source_ids", []) or [], ensure_ascii=False),
+                 meta.get("updated") or db.utcnow(), nid),
+            )
+        else:
+            db.x(
+                "INSERT INTO notes(id, title, md_path, type, category_id, source_ids, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (nid, meta.get("title", ""), note_rel(nid), meta.get("type", "note") or "note",
+                 meta.get("category", "") or "",
+                 json.dumps(meta.get("source_ids", []) or [], ensure_ascii=False),
+                 "ready", meta.get("created") or db.utcnow(), meta.get("updated") or db.utcnow()),
+            )
+            n += 1
+        # 同步文件是事实来源：已有笔记也必须重建小节和向量缓存。
+        doc = sections.parse_note(md)
+        persist_sections(nid, doc)
+        persist_vector(nid, doc)
     return n
 
 

@@ -106,3 +106,18 @@ def test_persist_note_auto_commits_to_git():
     service.persist_note(note_id, md.replace("第一次保存", "第二次保存"), "user")
     hashes = [e["hash"] for e in gitnotes.log()]
     assert len(hashes) >= 2, f"两次保存应产生 ≥2 个提交: {hashes}"
+
+
+def test_startup_sync_refreshes_existing_peer_note_cache():
+    """对端修改既有笔记后，启动同步应刷新 metadata、section 和向量缓存。"""
+    from app.core import paths
+
+    note_id = service.create_note("旧标题", ["src_a"])
+    service.persist_note(note_id, "---\ntitle: 旧标题\nsource_ids: [src_a]\n---\n旧内容\n", "user")
+    p = paths.notes_dir() / f"{note_id}.md"
+    p.write_text("---\ntitle: 新标题\nsource_ids: [src_b]\n---\n新内容\n", encoding="utf-8")
+    out = service.import_note_files()
+    assert out == 0
+    row = db.one("SELECT title, source_ids FROM notes WHERE id=?", (note_id,))
+    assert row and row["title"] == "新标题" and "src_b" in row["source_ids"]
+    assert db.one("SELECT 1 FROM note_sections WHERE note_id=? AND body_md LIKE '%新内容%'", (note_id,))
