@@ -66,6 +66,25 @@ def test_qa_can_search_and_verify_note_sections():
     assert verified and verified[0]["verified"] is True
 
 
+def test_citation_verification_enforces_empty_and_real_scope():
+    a = _seed("# A\n\n来源 A 的内容。\n")
+    b = _seed("# B\n\n来源 B 的内容。\n")
+    aid = f"{a}-0"
+    assert agent.verify_citations([{"segment_id": aid, "source_id": a, "quote": "来源 A"}], allow=[]) == []
+    assert agent.verify_citations([{"segment_id": aid, "source_id": b, "quote": "来源 A"}], allow=[a]) == []
+
+
+def test_source_scope_does_not_expand_through_related_note():
+    from app.core import db
+    from app.qa import retrieval
+
+    a = _seed("# A\n\n来源 A。\n")
+    b = _seed("# B\n\n来源 B。\n")
+    note = db.one("SELECT id FROM notes ORDER BY created_at DESC LIMIT 1")
+    db.x("UPDATE notes SET source_ids=? WHERE id=?", (f'[\"{a}\", \"{b}\"]', note["id"]))
+    assert retrieval.scope_source_ids({"source_ids": [a]}) == [a]
+
+
 # ============ A1 验收修复：拒答 nudge + LLM 失败优雅降级 ============
 
 def test_nudge_state_logic():

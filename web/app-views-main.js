@@ -389,7 +389,7 @@ async function viewNote(id, qs = new URLSearchParams()) {
   const ta = $("#md-editor"), prev = $("#prev");
   ta.value = d.md;
   const render = () => {
-    prev.innerHTML = renderNote(ta.value, (d.sections || []).map((s) => s.id));
+    prev.innerHTML = renderNote(ta.value, (d.sections || []).filter((s) => s.kind === "auto").map((s) => s.id));
     const dirty = ta.value !== noteState.md;
     $("#dirty-flag").textContent = dirty ? "（未保存）" : "";
     if (dirty && !_beforeUnloadBound) { window.addEventListener("beforeunload", _onBeforeUnload); _beforeUnloadBound = true; }

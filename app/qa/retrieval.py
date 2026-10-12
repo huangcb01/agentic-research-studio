@@ -44,7 +44,15 @@ def scope_source_ids(scope: dict | None) -> list[str] | None:
     if scope.get("category_id"):
         sids.update(r["item_id"] for r in db.q(
             "SELECT item_id FROM category_items WHERE category_id=? AND item_kind='source'", (scope["category_id"],)))
-    for nid in scope_note_ids(scope) or []:
+    # 只有显式选中的笔记或分类下的笔记可以补充来源范围；
+    # source_ids 对应的笔记不能反向把它们关联的其他来源扩进范围。
+    note_scope = set(scope.get("note_ids") or [])
+    if scope.get("category_id"):
+        note_scope.update(r["item_id"] for r in db.q(
+            "SELECT item_id FROM category_items WHERE category_id=? AND item_kind='note'",
+            (scope["category_id"],),
+        ))
+    for nid in note_scope:
         row = db.one("SELECT source_ids FROM notes WHERE id=?", (nid,))
         if row:
             try:

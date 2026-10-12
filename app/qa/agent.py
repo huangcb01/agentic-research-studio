@@ -94,16 +94,16 @@ def verify_citations(citations: list[dict], allow: list[str] | None, note_allow:
         sid, src = c.get("segment_id"), c.get("source_id")
         quote = c.get("quote") or ""
         if sid:
-            if allow and src not in allow:
-                continue
             row = db.one("SELECT text, source_id FROM segments WHERE id=?", (sid,))
             if not row or (quote and _norm(quote) not in _norm(row["text"])):
+                continue
+            if (allow is not None and row["source_id"] not in allow) or (src and src != row["source_id"]):
                 continue
             ok.append({"segment_id": sid, "source_id": row["source_id"],
                        "quote": (quote or row["text"][:160]).strip(), "verified": True})
             continue
         nid, section_id = c.get("note_id"), c.get("section_id")
-        if not nid or not section_id or (note_allow and nid not in note_allow):
+        if not nid or not section_id or (note_allow is not None and nid not in note_allow):
             continue
         row = db.one("SELECT note_id, body_md FROM note_sections WHERE id=? AND note_id=?", (section_id, nid))
         if not row or (quote and _norm(quote) not in _norm(row["body_md"])):
