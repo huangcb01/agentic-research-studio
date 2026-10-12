@@ -191,3 +191,31 @@ def test_duplicate_auto_blocks_keep_distinct_section_ids():
     service.persist_note(note_id, md, "user")
     rows = db.q("SELECT id, body_md FROM note_sections WHERE note_id=? ORDER BY seq", (note_id,))
     assert len(rows) == 2 and {r["body_md"].strip() for r in rows} == {"第一块", "第二块"}
+
+
+def test_import_note_files_removes_peer_deleted_note_cache():
+    note_id = service.create_note("待删除", [])
+    service.persist_note(note_id, "---\ntitle: 待删除\n---\n正文\n", "user")
+    service.note_path(note_id).unlink()
+    assert service.import_note_files() == 0
+    assert db.one("SELECT 1 FROM notes WHERE id=?", (note_id,)) is None
+    assert db.q("SELECT id FROM note_sections WHERE note_id=?", (note_id,)) == []
+
+
+def test_delete_note_commits_git_deletion(client):
+    note_id = service.create_note("提交删除", [])
+    service.persist_note(note_id, "---\ntitle: 提交删除\n---\n正文\n", "user")
+    response = client.delete(f"/api/notes/{note_id}")
+    assert response.status_code == 200
+    assert not service.note_path(note_id).exists()
+    assert any("note: delete" in row["subject"] for row in gitnotes.log())
+
+
+def test_deleted_note_cleanup_removes_category_item():
+    note_id = service.create_note("分类删除", [])
+    service.persist_note(note_id, "---\ntitle: 分类删除\n---\n正文\n", "user")
+    db.x("INSERT INTO categories(id, name, slug, ts) VALUES ('cat_del','删除测试','delete-test',?)", (db.utcnow(),))
+    db.x("INSERT INTO category_items(category_id, item_kind, item_id, origin) VALUES ('cat_del','note',?, 'user')", (note_id,))
+    service.note_path(note_id).unlink()
+    service.import_note_files()
+    assert db.one("SELECT 1 FROM category_items WHERE item_kind='note' AND item_id=?", (note_id,)) is None

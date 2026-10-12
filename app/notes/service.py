@@ -131,6 +131,22 @@ def import_note_files() -> int:
     """
     d = paths.notes_dir()
     files = sorted(d.glob("*.md")) if d.exists() else []
+    file_ids = {p.stem for p in files}
+    # 文件是事实来源：对端删除同步到本机后，清理 DB、sections 和向量缓存。
+    # startup_sync 会先消解 *.conflict-*，因此这里不会误删尚未合并的冲突主文件。
+    for row in db.q("SELECT id, status FROM notes"):
+        if row["status"] == "draft":
+            continue
+        if row["id"] in file_ids:
+            continue
+        old_ids = [r["id"] for r in db.q("SELECT id FROM note_sections WHERE note_id=?", (row["id"],))]
+        try:
+            get_vector_store().delete_note_sections(old_ids)
+            get_vector_store().delete_notes([row["id"]])
+        except Exception as e:
+            log.warning("deleted note vector cleanup failed %s: %s", row["id"], e)
+        db.x("DELETE FROM category_items WHERE item_kind='note' AND item_id=?", (row["id"],))
+        db.x("DELETE FROM notes WHERE id=?", (row["id"],))
     n = 0
     for p in files:
         nid = p.stem
@@ -140,8 +156,8 @@ def import_note_files() -> int:
         except Exception as e:
             log.warning("note file import skipped %s: %s", p.name, e)
             continue
-        row = db.one("SELECT id FROM notes WHERE id=?", (nid,))
-        if row:
+        existing = db.one("SELECT id FROM notes WHERE id=?", (nid,))
+        if existing:
             db.x(
                 "UPDATE notes SET title=?, type=?, category_id=?, source_ids=?, status='ready', updated_at=? WHERE id=?",
                 (meta.get("title", ""), meta.get("type", "note") or "note", meta.get("category", "") or "",

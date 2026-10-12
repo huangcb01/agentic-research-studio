@@ -135,6 +135,10 @@ def delete_note(note_id: str):
     p = service.note_path(note_id)
     if p.exists():
         p.unlink()
+    db.x("DELETE FROM category_items WHERE item_kind='note' AND item_id=?", (note_id,))
     db.x("DELETE FROM notes WHERE id=?", (note_id,))
     db.record_event("user", "note-deleted", note_id)
+    from app.sync import rebuild as sync_rebuild
+
+    sync_rebuild.note_file_sync_hook(note_id, f"note: delete {note_id}")
     return {"deleted": note_id}
