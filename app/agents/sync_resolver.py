@@ -52,10 +52,14 @@ def merge_docs(base_md: str, ours_md: str, theirs_md: str) -> str:
     o_auto = {k: v.strip() for k, v in sections.auto_bodies(ours_md).items()}
     t_auto = {k: v.strip() for k, v in sections.auto_bodies(theirs_md).items()}
     b_auto = {k: v.strip() for k, v in sections.auto_bodies(base_md).items()} if base_md else {}
+    # Syncthing 冲突副本通常没有远端 commit hash。若 HEAD 恰好已经包含 ours，
+    # HEAD 不能作为共同祖先，否则 ob == bb 会把本地编辑误判为未修改并丢掉。
+    unreliable_base = not base_md.strip() or base_md.strip() == ours_md.strip()
 
     out = ours_md
     for k in list(dict.fromkeys(list(o_auto) + list(t_auto))):
-        ob, tb, bb = o_auto.get(k, ""), t_auto.get(k, ""), b_auto.get(k, "")
+        ob, tb = o_auto.get(k, ""), t_auto.get(k, "")
+        bb = "" if unreliable_base else b_auto.get(k, "")
         if k in o_auto and ob == tb:
             continue  # 两边一致，不动
         if tb == bb:

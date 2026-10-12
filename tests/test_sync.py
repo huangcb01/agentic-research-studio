@@ -59,6 +59,15 @@ def test_startup_sync_resolves_before_absorbing_uncommitted_ours():
     assert "OURS" in merged and "THEIRS" in merged
 
 
+def test_merge_docs_keeps_both_sides_when_head_is_not_common_base():
+    from app.agents.sync_resolver import merge_docs
+
+    ours = "---\ntitle: t\n---\n<!-- auto:begin:overview -->\nOURS\n<!-- auto:end:overview -->\n"
+    theirs = ours.replace("OURS", "THEIRS")
+    merged = merge_docs(ours, ours, theirs)
+    assert "OURS" in merged and "THEIRS" in merged
+
+
 def test_revert_file():
     note_id = service.create_note("T", [])
     service.write_note(note_id, "---\ntitle: T\n---\nv1\n")
