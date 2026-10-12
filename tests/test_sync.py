@@ -236,7 +236,24 @@ def test_delete_source_removes_category_item(client):
     prepared = pipeline.prepare("# 来源删除\n\n内容\n".encode(), "delete-source.md")
     out = pipeline.run_ingest(prepared["source_id"], prepared["parsed"])
     sid = out["source_id"]
+    note_id = service.create_note("来源引用", [sid])
+    service.persist_note(note_id, f"---\ntitle: 来源引用\nsource_ids: [{sid}]\n---\n笔记\n", "user")
     db.x("INSERT INTO categories(id, name, slug, ts) VALUES ('cat_src','来源删除测试','source-delete-test',?)", (db.utcnow(),))
     db.x("INSERT INTO category_items(category_id, item_kind, item_id, origin) VALUES ('cat_src','source',?, 'user')", (sid,))
     assert client.delete(f"/api/sources/{sid}").status_code == 200
     assert db.one("SELECT 1 FROM category_items WHERE item_kind='source' AND item_id=?", (sid,)) is None
+    assert sid not in (service.source_ids_of(note_id) or [])
+
+
+def test_source_delete_tombstone_removes_peer_cache():
+    from app.ingest import pipeline
+    from app.sync import rebuild as sync_rebuild
+    from app.sync import sidecar
+
+    prepared = pipeline.prepare("# tombstone\n\n正文\n".encode(), "tombstone.md")
+    out = pipeline.run_ingest(prepared["source_id"], prepared["parsed"])
+    sid = out["source_id"]
+    sidecar.delete_source(sid)
+    assert sync_rebuild.apply_source_deletions() == 1
+    assert db.one("SELECT 1 FROM sources WHERE id=?", (sid,)) is None
+    assert db.q("SELECT id FROM segments WHERE source_id=?", (sid,)) == []

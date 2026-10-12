@@ -15,12 +15,31 @@ from app.sync import sidecar
 log = logging.getLogger("kb.sync.rebuild")
 
 
+def apply_source_deletions() -> int:
+    """应用同步来的来源删除 tombstone，清理本机可重建缓存。"""
+    removed = 0
+    vs = get_vector_store()
+    for sid in sidecar.deleted_ids():
+        if not db.one("SELECT id FROM sources WHERE id=?", (sid,)):
+            continue
+        service.rewrite_source_refs(sid)
+        seg_ids = [r["id"] for r in db.q("SELECT id FROM segments WHERE source_id=?", (sid,))]
+        vs.delete_segments(seg_ids)
+        vs.delete_titles([sid])
+        db.x("DELETE FROM category_items WHERE item_kind='source' AND item_id=?", (sid,))
+        db.x("DELETE FROM pdf_highlights WHERE source_id=?", (sid,))
+        db.x("DELETE FROM sources WHERE id=?", (sid,))
+        removed += 1
+    return removed
+
+
 def rebuild_all(job_id: str = "") -> dict:
     def prog(p: float, msg: str = "") -> None:
         if job_id:
             tasks.set_progress(job_id, p, msg)
 
     vs = get_vector_store()
+    apply_source_deletions()
     # 1) 清空派生数据
     db.x("DELETE FROM segments")
     # 直接删除向量表以彻底重建
@@ -109,6 +128,7 @@ def startup_sync() -> dict:
         # HEAD 当成三方合并 base，导致远端版本覆盖本地未提交的 auto 编辑。
         out["conflicts"] = sync_resolver.resolve_all()
         out["absorbed"] = gitnotes.absorb_peer_changes()
+        apply_source_deletions()
         # 在所有文件变更（包括冲突合并）完成后刷新一次缓存。
         out["notes_imported"] = service.import_note_files()
     except Exception as e:

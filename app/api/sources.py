@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 from app.core import db, netguard, store, tasks, util
 from app.ingest import pipeline
 from app.notes import bibtex
+from app.notes import service as note_service
 
 router = APIRouter()
 
@@ -256,6 +257,7 @@ def merge(source_id: str, body: dict):
     src, dst = db.one("SELECT id FROM sources WHERE id=?", (source_id,)), db.one("SELECT id FROM sources WHERE id=?", (target,))
     if not src or not dst or src["id"] == dst["id"]:
         raise HTTPException(400, "invalid merge")
+    note_service.rewrite_source_refs(src["id"], dst["id"])
     n = pipeline.reindex_source(dst["id"])
     db.x("DELETE FROM category_items WHERE item_kind='source' AND item_id=?", (src["id"],))
     db.x("DELETE FROM pdf_highlights WHERE source_id=?", (src["id"],))
@@ -350,6 +352,7 @@ def delete_source(source_id: str):
         raise HTTPException(404, "source not found")
     from app.core.vectors import get_vector_store
 
+    note_service.rewrite_source_refs(source_id)
     vs = get_vector_store()
     seg_ids = [r["id"] for r in db.q("SELECT id FROM segments WHERE source_id=?", (source_id,))]
     vs.delete_segments(seg_ids)

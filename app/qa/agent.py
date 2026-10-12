@@ -220,9 +220,10 @@ def global_ask(question: str, on_event=None, max_turns: int = 16,
         emit({"type": "tool_call", "turn": 0, "name": "map:all", "args": {}})
         emit({"type": "tool_result", "name": "map:all"})
 
+    presented = list(pool.values())[:30]
     body = "\n".join(
         f"[{s.get('category', '全库')}] {s['source_id']}#{s.get('seq', '?')} {s['text'][:300]}"
-        for s in list(pool.values())[:30]
+        for s in presented
     )
     user = f"QUESTION: {question}\nSEGMENTS_BY_CATEGORY:\n{body or '（库内无相关内容）'}"
     res = llm.get_strong().chat(
@@ -232,7 +233,7 @@ def global_ask(question: str, on_event=None, max_turns: int = 16,
     emit({"type": "answer", "content": answer})
 
     cits = []
-    pool_ids = set(pool)
+    pool_ids = {s["segment_id"] for s in presented}
     for sid, seq in set(ANCHOR_RE.findall(answer)):
         row = db.one("SELECT id, text FROM segments WHERE source_id=? AND seq=?", (sid, int(seq)))
         if row and row["id"] in pool_ids:

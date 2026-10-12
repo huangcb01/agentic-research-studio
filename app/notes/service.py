@@ -206,3 +206,24 @@ def backfill_source_ids() -> int:
             db.x("UPDATE notes SET source_ids=? WHERE id=?", (json.dumps(ids, ensure_ascii=False), row["id"]))
             n += 1
     return n
+
+
+def rewrite_source_refs(source_id: str, replacement: str | None = None) -> int:
+    """删除或合并来源时同步更新笔记 frontmatter，避免 source_ids 残留。"""
+    changed = 0
+    for row in db.q("SELECT id FROM notes"):
+        doc = get_doc(row["id"])
+        if not doc:
+            continue
+        ids = list(doc.frontmatter.get("source_ids", []) or [])
+        if source_id not in ids:
+            continue
+        new_ids: list[str] = []
+        for sid in ids:
+            value = replacement if sid == source_id else sid
+            if value and value not in new_ids:
+                new_ids.append(value)
+        md = sections.set_frontmatter(read_note(row["id"]), source_ids=new_ids, updated=db.utcnow())
+        persist_note(row["id"], md, "user")
+        changed += 1
+    return changed
