@@ -137,10 +137,23 @@ hr.thin { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
 .fb-row { display: flex; gap: 6px; align-items: center; }
 .ask-box { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--panel); }
 .ask-msgs { max-height: 260px; overflow-y: auto; font-size: 13px; }
-.ask-msg { margin: 3px 0; white-space: pre-wrap; word-break: break-word; }
-.ask-msg.user { color: var(--ink-2); }
+.ask-msg { margin: 6px 0; word-break: break-word; }
+.ask-msg.user { white-space: pre-wrap; color: var(--ink-2); }
 .ask-msg.user::before { content: "问"; font-weight: 700; color: var(--ink); margin-right: 6px; font-size: 11px; }
 .ask-msg.assistant::before { content: "答"; font-weight: 700; color: var(--acc); margin-right: 6px; font-size: 11px; }
+.ask-msg.assistant > *:first-child { margin-top: 0; }
+.ask-msg.assistant > *:last-child { margin-bottom: 0; }
+.ask-msg.assistant p { margin: 4px 0; line-height: 1.65; }
+.ask-msg.assistant ul, .ask-msg.assistant ol { margin: 4px 0; padding-left: 22px; }
+.ask-msg.assistant li { margin: 2px 0; }
+.ask-msg.assistant h1, .ask-msg.assistant h2, .ask-msg.assistant h3, .ask-msg.assistant h4 { font-size: 14px; margin: 8px 0 4px; }
+.ask-msg.assistant pre { background: var(--auto-bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow-x: auto; margin: 6px 0; }
+.ask-msg.assistant pre code { background: none; padding: 0; font-size: 12px; }
+.ask-msg.assistant :not(pre) > code { background: var(--auto-bg); padding: 1px 4px; border-radius: 3px; font-size: 12px; }
+.ask-msg.assistant table { border-collapse: collapse; margin: 6px 0; font-size: 12.5px; }
+.ask-msg.assistant th, .ask-msg.assistant td { border: 1px solid var(--line-2); padding: 3px 8px; }
+.ask-msg.assistant blockquote { margin: 6px 0; padding: 2px 12px; border-left: 3px solid var(--line-2); color: var(--ink-2); }
+.ask-msg.assistant a { color: var(--acc); }
 .ask-in { display: flex; gap: 6px; margin-top: 8px; }
 .ask-in input { flex: 1; }
 .st-done { color: var(--ink-3); font-size: 12px; }

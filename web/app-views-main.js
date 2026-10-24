@@ -99,13 +99,11 @@ async function viewRadar() {
     const input = box.querySelector("input");
     const sendBtn = box.querySelector("[data-ask-send]");
 
-    const mdLite = (t) => esc(t)
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/`([^`]+)`/g, "<code>$1</code>");
     const bubble = (role, text) => {
       const d = document.createElement("div");
       d.className = "ask-msg " + role;
-      d.innerHTML = role === "assistant" ? mdLite(text) : esc(text);
+      // assistant 消息渲染 markdown（与笔记预览同一渲染器）；用户消息按纯文本
+      d.innerHTML = role === "assistant" ? mdToHtml(text) : esc(text);
       msgs.appendChild(d);
       msgs.scrollTop = msgs.scrollHeight;
       return d;
