@@ -28,7 +28,7 @@ export function KbExplorerPanel(props: PluginWorkspacePanelProps) {
   const chipText = (active: boolean) =>
     ({
       color: active ? c.accentForeground : c.foregroundMuted,
-      fontSize: 12,
+      fontSize: 14,
       fontWeight: "600" as const,
       textAlign: "center" as const,
     }) as const;

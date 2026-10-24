@@ -58,7 +58,7 @@ const STATUS_COLOR: Record<string, "statusSuccess" | "statusWarning" | "statusDa
 };
 
 function SectionTitle({ children, color }: { children: string; color: string }) {
-  return <Text style={{ color, fontSize: 13, fontWeight: "600", marginTop: 14, marginBottom: 4 }}>{children}</Text>;
+  return <Text style={{ color, fontSize: 15, fontWeight: "600", marginTop: 14, marginBottom: 4 }}>{children}</Text>;
 }
 
 export function KbPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProps) {
@@ -82,33 +82,33 @@ export function KbPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProp
 
   const stat = (label: string, value: string | number) => (
     <View style={{ flex: 1, backgroundColor: surface1, borderRadius: 8, padding: 8, borderWidth: 1, borderColor: border, marginRight: 6 }}>
-      <Text style={{ color: fg, fontSize: 16, fontWeight: "700" }}>{value}</Text>
-      <Text style={{ color: muted, fontSize: 11 }}>{label}</Text>
+      <Text style={{ color: fg, fontSize: 18, fontWeight: "700" }}>{value}</Text>
+      <Text style={{ color: muted, fontSize: 13 }}>{label}</Text>
     </View>
   );
 
-  const line = (text: string, color = muted, size = 12) => (
+  const line = (text: string, color = muted, size = 14) => (
     <Text style={{ color, fontSize: size, marginBottom: 3 }}>{text}</Text>
   );
 
   return (
     <ScrollView style={{ flex: 1, padding: pad, backgroundColor: theme.colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 10 }}>
-        <Text style={{ color: fg, fontSize: 17, fontWeight: "700", flex: 1 }}>
+        <Text style={{ color: fg, fontSize: 19, fontWeight: "700", flex: 1 }}>
           知识库状态 {s ? `v${s.version}` : ""}
         </Text>
         <Pressable
           onPress={() => q.refetch()}
           style={{ backgroundColor: surface2, borderRadius: 6, paddingVertical: 4, paddingHorizontal: 10 }}
         >
-          <Text style={{ color: fg, fontSize: 12 }}>{q.isFetching ? "…" : "刷新"}</Text>
+          <Text style={{ color: fg, fontSize: 14 }}>{q.isFetching ? "…" : "刷新"}</Text>
         </Pressable>
       </View>
 
       {q.isLoading && line("加载中…")}
       {q.isError && (
         <View style={{ backgroundColor: surface1, borderRadius: 8, padding: 10, borderWidth: 1, borderColor: theme.colors.statusDanger }}>
-          {line((q.error as Error)?.message ?? "加载失败", theme.colors.statusDanger, 13)}
+          {line((q.error as Error)?.message ?? "加载失败", theme.colors.statusDanger, 15)}
           {line("提示：打开该面板的工作区需要是知识库仓库（含 app/mcp.py）。", muted)}
         </View>
       )}
@@ -123,7 +123,7 @@ export function KbPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProp
           </View>
 
           {s.counts.conflict_files > 0 &&
-            line(`⚠ ${s.counts.conflict_files} 个同步冲突文件待处理`, theme.colors.statusWarning, 13)}
+            line(`⚠ ${s.counts.conflict_files} 个同步冲突文件待处理`, theme.colors.statusWarning, 15)}
 
           {line(
             `Web 服务：${s.service.up ? "运行中" : "未运行"}（:8000）   LLM：${s.llm_mode}   嵌入：${s.embed_mode}   ${s.is_primary ? "主节点" : "从节点"}`,
@@ -132,16 +132,16 @@ export function KbPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProp
 
           <SectionTitle color={fg}>最新雷达</SectionTitle>
           {!s.latest_digest?.items?.length && line("暂无雷达结果", muted)}
-          {s.latest_digest?.run?.ts && line(`运行时间 ${s.latest_digest.run.ts.slice(0, 16)} (UTC)`, muted, 11)}
+          {s.latest_digest?.run?.ts && line(`运行时间 ${s.latest_digest.run.ts.slice(0, 16)} (UTC)`, muted, 13)}
           {s.latest_digest?.items?.slice(0, 5).map((it, i) => (
             <View key={i} style={{ backgroundColor: surface1, borderRadius: 6, padding: 8, marginBottom: 6, borderWidth: 1, borderColor: border }}>
               <View style={{ flexDirection: "row" }}>
-                <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "700", marginRight: 6 }}>
+                <Text style={{ color: theme.colors.accent, fontSize: 14, fontWeight: "700", marginRight: 6 }}>
                   {it.score != null ? it.score.toFixed(1) : "—"}
                 </Text>
-                <Text style={{ color: fg, fontSize: 12, flex: 1 }}>{it.title ?? "(无标题)"}</Text>
+                <Text style={{ color: fg, fontSize: 14, flex: 1 }}>{it.title ?? "(无标题)"}</Text>
               </View>
-              {!!it.tldr && line(it.tldr.length > 90 ? `${it.tldr.slice(0, 90)}…` : it.tldr, muted, 11)}
+              {!!it.tldr && line(it.tldr.length > 90 ? `${it.tldr.slice(0, 90)}…` : it.tldr, muted, 13)}
             </View>
           ))}
 
@@ -152,7 +152,7 @@ export function KbPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProp
             return line(
               `${j.kind ?? "?"}  ${j.status ?? "?"}${j.progress != null && j.status === "running" ? ` ${(j.progress * 100).toFixed(0)}%` : ""}${j.agent ? `  (${j.agent})` : ""}`,
               i === 0 ? theme.colors[tone] : muted,
-              12,
+              14,
             );
           })}
 
@@ -169,7 +169,7 @@ export function KbPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProp
             return line(
               `${(e.ts ?? "").slice(5, 16)}  ${e.action ?? "?"} → ${e.target ?? ""}${payload ? `  ${payload.slice(0, 50)}` : ""}`,
               muted,
-              11,
+              13,
             );
           })}
         </>

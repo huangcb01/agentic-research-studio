@@ -80,7 +80,7 @@ function RadarItem({
       paddingHorizontal: 10,
       opacity: disabled ? 0.45 : 1,
     }) as const;
-  const btnText = (color: string) => ({ color, fontSize: 12, fontWeight: "600" as const });
+  const btnText = (color: string) => ({ color, fontSize: 14, fontWeight: "600" as const });
 
   async function toggleAsk() {
     const next = !expanded;
@@ -122,29 +122,29 @@ function RadarItem({
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
-        <Text style={{ color: c.accent, fontSize: 12, fontWeight: "700", marginRight: 6, marginTop: 1 }}>
+        <Text style={{ color: c.accent, fontSize: 14, fontWeight: "700", marginRight: 6, marginTop: 1 }}>
           {item.score != null ? String(Math.round((item.score as number) * 10) / 10) : "—"}
         </Text>
         <View style={{ flex: 1 }}>
           {item.url ? (
             <ExternalLink href={item.url}>
-              <Text style={{ color: c.foreground, fontSize: 13 }}>{item.title || "(无标题)"}</Text>
+              <Text style={{ color: c.foreground, fontSize: 15 }}>{item.title || "(无标题)"}</Text>
             </ExternalLink>
           ) : (
-            <Text style={{ color: c.foreground, fontSize: 13 }}>{item.title || "(无标题)"}</Text>
+            <Text style={{ color: c.foreground, fontSize: 15 }}>{item.title || "(无标题)"}</Text>
           )}
-          <Text style={{ color: c.foregroundMuted, fontSize: 11, marginTop: 2 }}>
+          <Text style={{ color: c.foregroundMuted, fontSize: 13, marginTop: 2 }}>
             {[item.authors, item.published].filter(Boolean).join(" · ") || "arXiv"}
           </Text>
         </View>
       </View>
       {!!item.tldr && (
-        <Text style={{ color: c.foreground, fontSize: 12, marginTop: 6, lineHeight: 18 }}>
+        <Text style={{ color: c.foreground, fontSize: 14, marginTop: 6, lineHeight: 20 }}>
           {item.tldr}
         </Text>
       )}
       {!!item.why_you && (
-        <Text style={{ color: c.foregroundMuted, fontSize: 11, marginTop: 4, lineHeight: 16 }}>
+        <Text style={{ color: c.foregroundMuted, fontSize: 13, marginTop: 4, lineHeight: 18 }}>
           为什么推给你：{item.why_you}
         </Text>
       )}
@@ -185,7 +185,7 @@ function RadarItem({
             onPress={() => void openExternalUrl(item.pdf_url as string)}
             style={{ marginLeft: "auto", paddingVertical: 4, paddingHorizontal: 4 }}
           >
-            <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>PDF ↗</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>PDF ↗</Text>
           </Pressable>
         )}
       </View>
@@ -201,7 +201,7 @@ function RadarItem({
           }}
         >
           {msgs.length === 0 && !thinking && (
-            <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+            <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>
               针对这篇论文追问（入库后回答会引用全文片段）。
             </Text>
           )}
@@ -209,7 +209,7 @@ function RadarItem({
             m.role === "user" ? (
               <View key={i} style={{ alignSelf: "flex-end", maxWidth: "85%" }}>
                 <View style={{ backgroundColor: c.surface2, borderRadius: 8, padding: 8 }}>
-                  <Text style={{ color: c.foreground, fontSize: 12 }}>{m.content}</Text>
+                  <Text style={{ color: c.foreground, fontSize: 14 }}>{m.content}</Text>
                 </View>
               </View>
             ) : (
@@ -219,7 +219,7 @@ function RadarItem({
             ),
           )}
           {thinking && (
-            <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>思考中…（大论文含全文检索可能 1-2 分钟）</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>思考中…（大论文含全文检索可能 1-2 分钟）</Text>
           )}
           <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
             <TextInput
@@ -236,7 +236,7 @@ function RadarItem({
                 paddingHorizontal: 10,
                 paddingVertical: 6,
                 color: c.foreground,
-                fontSize: 12,
+                fontSize: 14,
               }}
             />
             <Pressable
@@ -340,7 +340,7 @@ export function KbRadarPanel({ theme, layout, workspaceId }: PluginWorkspacePane
   return (
     <ScrollView style={{ flex: 1, padding: pad, backgroundColor: c.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 10 }}>
-        <Text style={{ color: c.foreground, fontSize: 17, fontWeight: "700", flex: 1 }}>
+        <Text style={{ color: c.foreground, fontSize: 19, fontWeight: "700", flex: 1 }}>
           知识库雷达 {runTs ? `· ${runTs.slice(5, 16).replace("T", " ")} UTC` : ""}
         </Text>
         <Pressable
@@ -348,22 +348,22 @@ export function KbRadarPanel({ theme, layout, workspaceId }: PluginWorkspacePane
           onPress={() => void q.refetch()}
           style={{ backgroundColor: c.surface2, borderRadius: 6, paddingVertical: 4, paddingHorizontal: 10 }}
         >
-          <Text style={{ color: c.foreground, fontSize: 12 }}>{q.isFetching ? "…" : "刷新"}</Text>
+          <Text style={{ color: c.foreground, fontSize: 14 }}>{q.isFetching ? "…" : "刷新"}</Text>
         </Pressable>
       </View>
 
-      {q.isLoading && <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>加载中…</Text>}
+      {q.isLoading && <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>加载中…</Text>}
       {q.isError && (
         <View style={{ backgroundColor: c.surface1, borderRadius: 8, padding: 10, borderWidth: 1, borderColor: c.statusDanger }}>
-          <Text style={{ color: c.statusDanger, fontSize: 13 }}>{(q.error as Error)?.message ?? "加载失败"}</Text>
-          <Text style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 4 }}>
+          <Text style={{ color: c.statusDanger, fontSize: 15 }}>{(q.error as Error)?.message ?? "加载失败"}</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 14, marginTop: 4 }}>
             提示：打开该面板的工作区需要是知识库仓库（含 app/mcp.py）。
           </Text>
         </View>
       )}
 
       {items.length === 0 && !q.isLoading && (
-        <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>暂无雷达结果（跑一次雷达生成）。</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>暂无雷达结果（跑一次雷达生成）。</Text>
       )}
 
       {items.map((it) => (
