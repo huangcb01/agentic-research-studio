@@ -199,13 +199,24 @@ function RadarItem({
             <Text style={btnText(c.foregroundMuted)}>忽略</Text>
           </Pressable>
         )}
+        {aid && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => openUrl(`https://arxiv.org/html/${aid}`)}
+            style={{ ...btn(false), marginLeft: "auto" }}
+          >
+            <Text style={btnText(c.foreground)}>HTML</Text>
+          </Pressable>
+        )}
         {item.pdf_url && (
           <Pressable
             accessibilityRole="button"
-            onPress={() => openUrl(item.pdf_url as string)}
-            style={{ marginLeft: "auto", paddingVertical: 4, paddingHorizontal: 4 }}
+            onPress={() => void openExternalUrl(item.pdf_url as string)}
+            style={{ marginLeft: aid ? undefined : "auto", paddingVertical: 4, paddingHorizontal: 4 }}
           >
-            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>PDF</Text>
+            {/* Paseo 内置浏览器无法渲染 PDF（webview 无内联 PDF 查看器，见上游 issue #1956，
+                实测 arXiv PDF 开在内置浏览器为空白页）→ PDF 固定走系统浏览器 */}
+            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>PDF ↗</Text>
           </Pressable>
         )}
       </View>
