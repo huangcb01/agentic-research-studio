@@ -86,8 +86,8 @@ async function viewRadar() {
     b.disabled = true; b.textContent = "入库中…";
     try {
       const r = await api("/api/sources/arxiv", { method: "POST", body: { arxiv_id: aid } });
-      toast(r.duplicate_of ? `重复：已存在 ${r.duplicate_of}` : "已开始入库");
-      if (r.job_id) watchJob(r.job_id);
+      toast(r.duplicate_of ? `重复：已存在 ${r.duplicate_of}` : r.retried ? "上次入库失败，已发起重试" : "已开始入库");
+      if (r.job_id) watchJob(r.job_id, () => route(), () => { b.disabled = false; b.textContent = "入库"; });
     } catch (e) { toast(e.message, true); b.disabled = false; b.textContent = "入库"; }
   }));
   // 论文多轮问答：会话在服务端按推荐持久化，打开时恢复历史，入库后后续轮次自动可用全文
@@ -272,6 +272,7 @@ async function viewSourceDetail(id, q) {
     <button class="btn mini" id="copy-bib">复制 BibTeX</button>
     ${s.note ? `<a class="btn mini" href="#/notes/${s.note.id}">打开笔记</a>` : `<a class="btn mini" href="#/notes?new=1&src=${s.id}">建笔记</a>`}
     <span class="spacer"></span>
+    ${s.status === "failed" ? '<button class="btn mini" id="retry-src" title="上次入库失败，重跑分段/笔记/分类（复用已有片段与笔记）">重试入库</button>' : ""}
     <button class="btn mini danger" id="del-src">删除来源</button>
   </div>
   <h2 class="serif" style="margin:4px 0 10px">${esc(s.title || s.id)}</h2>
@@ -355,6 +356,15 @@ async function viewSourceDetail(id, q) {
     toast("已删除");
     location.hash = "#/sources";
   }, "删除");
+  $("#retry-src")?.addEventListener("click", async () => {
+    const b = $("#retry-src");
+    b.disabled = true; b.textContent = "重试中…";
+    try {
+      const r = await api("/api/sources/" + id + "/retry", { method: "POST" });
+      toast("已发起重试入库");
+      if (r.job_id) watchJob(r.job_id, () => route(), () => { b.disabled = false; b.textContent = "重试入库"; });
+    } catch (e) { toast(e.message, true); b.disabled = false; b.textContent = "重试入库"; }
+  });
   if (seg) {
     const el = $("#seg-" + seg);
     if (el) { el.classList.add("hit", "flash"); el.scrollIntoView({ block: "center" }); }

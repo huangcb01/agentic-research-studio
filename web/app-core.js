@@ -296,13 +296,13 @@ function catNamesOf(tree) {
 
 /* ================= 任务轮询 / 状态条 ================= */
 
-function watchJob(jobId, onDone) {
+function watchJob(jobId, onDone, onFail) {
   if (!jobId) return;
   const t = setInterval(async () => {
     try {
       const j = await api("/api/jobs/" + jobId);
       if (j.status === "done") { clearInterval(t); onDone?.(); }
-      else if (j.status === "failed") { clearInterval(t); toast("任务失败：" + (j.log || ""), true); }
+      else if (j.status === "failed") { clearInterval(t); toast("任务失败：" + (j.log || "").slice(0, 200), true); onFail?.(j); }
     } catch { clearInterval(t); }
   }, 2500);
 }

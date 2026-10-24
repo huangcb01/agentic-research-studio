@@ -97,6 +97,11 @@ def add_arxiv(body: dict):
     aid = re.sub(r"v\d+$", "", aid)
     if not aid:
         raise HTTPException(400, "arxiv_id required")
+    # 该论文已有入库失败（failed）的来源 → 直接重试，不再重新下载 PDF
+    existing = db.one("SELECT id, status FROM sources WHERE external_id=?", (aid,))
+    if existing and existing["status"] == "failed":
+        jid = pipeline.retry_ingest(existing["id"])
+        return {"source_id": existing["id"], "job_id": jid, "status": "processing", "retried": True}
     try:
         # 元数据（尽力而为）
         title, authors = "", ""

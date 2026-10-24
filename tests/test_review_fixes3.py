@@ -375,6 +375,23 @@ def test_retry_endpoint_reingests(client):
     assert client.post("/api/sources/src_nosuch/retry").status_code == 404
 
 
+def test_add_arxiv_auto_retries_failed_source(client):
+    """对已入库失败（failed）的论文再点「入库」→ 自动转重试，而不是报重复。"""
+    from app.ingest import pipeline
+
+    res = pipeline.prepare("# 自动重试\n\n正文。\n".encode(), "ar.md", "text", external_id="2401.99901")
+    pipeline.run_ingest(res["source_id"], res["parsed"])
+    sid = res["source_id"]
+    db.x("UPDATE sources SET status='failed' WHERE id=?", (sid,))
+
+    r = client.post("/api/sources/arxiv", json={"arxiv_id": "2401.99901"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body.get("retried") is True
+    assert body["source_id"] == sid
+    assert body.get("job_id")
+
+
 # ---------------- P2-13 pgrep 跨平台 ----------------
 
 
