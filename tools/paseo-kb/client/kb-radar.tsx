@@ -46,7 +46,9 @@ function extractArxivId(it: RadarItem): string {
 // ---------------- 问 agent：临时深读会话（Paseo agent） ----------------
 // 「问 agent ↗」：带论文上下文创建一个临时 agent，对话直接在其会话 UI 里进行
 // （原生多轮、工具调用透明、可读全文 185 段，面板不做桥接）。
-// cwd = KB 仓库 → 插件 agent.create 钩子自动注入 kb_* MCP（写门控由 KB .env 决定）；
+// 优先在当前（本地）工作区内创建：workspaces.ref(workspaceId).agents.create，
+// 每次点击不新建工作区；工作区不可用时才回退顶层 cwd 创建（会新建工作区）。
+// 工作区目录 = KB 仓库 → 插件 agent.create 钩子自动注入 kb_* MCP（写门控由 KB .env 决定）；
 // provider/mode 配置与 KB 定时任务保持一致。
 const AGENT_PROVIDER = "opencode/newapi/qwen3.8-27b";
 
@@ -183,18 +185,26 @@ function RadarItem({
           hist = [];
         }
       }
-      const handle = await paseo.agents.create({
+      const opts = {
         config: {
           provider: AGENT_PROVIDER,
           modeId: "build",
           thinkingOptionId: "xhigh",
           featureValues: { auto_accept: true },
         },
-        cwd: repo,
         title: `论文问答 · ${(item.title ?? "无标题").slice(0, 40)}`,
         labels: { kb: "paper-qa" },
         prompt: buildAgentPrompt(item, hist),
-      });
+      };
+      // 顶层 create({cwd}) 每次都会新建工作区；优先挂进当前（本地）工作区，
+      // 仅当该工作区不可用时才回退 cwd 创建。
+      const createTopLevel = () => paseo.agents.create({ ...opts, cwd: repo });
+      const handle = workspaceId
+        ? await paseo.workspaces
+            .ref(workspaceId)
+            .agents.create(opts)
+            .catch(() => createTopLevel())
+        : await createTopLevel();
       navigation?.openAgent?.({ agentId: handle.id });
       toast.show("深读 agent 已启动，导览将出现在该会话中", { variant: "success" });
     } catch (e) {
