@@ -1,9 +1,10 @@
 """notes/ 目录的 git 同步层。
 
-事实来源 = data/notes/*.md（由外部 Syncthing 双机同步）。git 提供：
+事实来源 = data/notes/（层级化：每笔记一个目录 <note_id>/note.md + 附件原件，
+由外部 Syncthing 双机同步）。git 提供：
 - 每次保存自动提交（审计 + 可回滚）
 - 吸收对端（Syncthing）带来的未提交变更
-- 冲突检测（Syncthing 生成 *.conflict-* 文件）→ 交给 sync_resolver 语义合并
+- 冲突检测（Syncthing 生成 *.conflict-* 文件，可能在笔记子目录内）→ 交给 sync_resolver 语义合并
 """
 
 from __future__ import annotations
@@ -81,8 +82,9 @@ def absorb_peer_changes(message: str = "sync: absorb peer changes") -> bool:
 
 
 def detect_conflicts() -> list[Path]:
+    """递归扫描（笔记层级化后，冲突文件可能出现在 <note_id>/ 子目录内）。"""
     init()
-    return [p for p in repo_dir().glob(f"*{CONFLICT_SUF}*") if p.is_file()]
+    return [p for p in repo_dir().rglob(f"*{CONFLICT_SUF}*") if p.is_file() and ".git" not in p.parts]
 
 
 def main_path_of(conflict: Path) -> Path:

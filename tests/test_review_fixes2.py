@@ -353,7 +353,7 @@ def test_retention_policy():
     db.x(
         "INSERT INTO notes(id, title, md_path, type, category_id, status, created_at, updated_at) "
         "VALUES (?,?,?,?,?,?,?,?)",
-        ("n_ret", "t", "notes/n_ret.md", "note", "", "ready", db.utcnow(), db.utcnow()),
+        ("n_ret", "t", "notes/n_ret/note.md", "note", "", "ready", db.utcnow(), db.utcnow()),
     )
     for i in range(30):
         db.x("INSERT INTO note_versions(id, note_id, rev, content, actor, ts) VALUES (?,?,?,?,?,?)",

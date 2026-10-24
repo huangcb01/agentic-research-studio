@@ -49,7 +49,7 @@ def snapshot() -> dict:
             "notes": (db.one("SELECT COUNT(*) c FROM notes") or {}).get("c", 0),
             "segments": (db.one("SELECT COUNT(*) c FROM segments") or {}).get("c", 0),
             "categories": (db.one("SELECT COUNT(*) c FROM categories") or {}).get("c", 0),
-            "conflict_files": len(list(notes_dir.glob("*.conflict-*"))) if notes_dir.exists() else 0,
+            "conflict_files": len([p for p in notes_dir.rglob("*.conflict-*") if p.is_file()]) if notes_dir.exists() else 0,
         },
         "latest_digest": digest.latest(limit=10),
         "recent_events": db.q("SELECT actor, action, target, payload, ts FROM events ORDER BY ts DESC, rowid DESC LIMIT 20"),

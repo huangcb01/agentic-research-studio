@@ -309,7 +309,7 @@ function noteFromApi(root: string, res: unknown, noteId: string): {
   return {
     note_id: noteId,
     title: String(r.frontmatter?.title || noteId),
-    relpath: relative(root, join(notesDir, `${noteId}.md`)),
+    relpath: relative(root, join(notesDir, noteId, "note.md")),
     md,
   };
 }

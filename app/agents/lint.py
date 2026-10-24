@@ -5,6 +5,7 @@
 - orphan-note    笔记引用了不存在的来源 / 来源没有任何笔记
 - empty-section  自动区为空（AI 没写出内容）
 - stale-index    段落已入库但向量缺失（可重建）
+- file-missing   来源原件读不到（记录路径与 sha256 自愈都落空）
 
 LLM 检查：contradiction（跨来源论断矛盾）+ dup-suspect（疑似重复；独立 kind，避免被确定性 duplicate 对账误标 fixed）。
 结果落 lint_issues 表；确定性检查做“消失即修复”的对账。
@@ -178,6 +179,17 @@ def _llm_contradictions() -> list[dict]:
     return out
 
 
+def check_missing_files() -> list[dict]:
+    """来源原件缺失：canonical 路径与 sha256 自愈（用户改名场景）都读不到。"""
+    from app.notes import attachments
+
+    out = []
+    for s in db.q("SELECT id, title FROM sources"):
+        if not attachments.resolve_file(s["id"]):
+            out.append(_issue("file-missing", "source", s["id"], f"来源原件读不到（重新上传或重新同步）：{s['title'][:40]}"))
+    return out
+
+
 # ---------------- 入口 ----------------
 
 def run(job_id: str = "") -> dict:
@@ -190,9 +202,10 @@ def run(job_id: str = "") -> dict:
     prog(0.1, "死链 / 孤儿")
     n1 = _reconcile("dead-anchor", check_dead_anchors())
     n2 = _reconcile("orphan-note", check_orphan_notes())
-    prog(0.3, "空章节 / 索引")
+    prog(0.3, "空章节 / 索引 / 原件")
     n3 = _reconcile("empty-section", check_empty_sections())
     n4 = _reconcile("stale-index", check_stale_index())
+    n4b = _reconcile("file-missing", check_missing_files())
     prog(0.5, "重复 / 矛盾")
     n5 = _reconcile("duplicate", check_duplicates())
     llm_fresh = _llm_contradictions()  # 单次 LLM 调用，两类 issue 分开对账
@@ -203,4 +216,5 @@ def run(job_id: str = "") -> dict:
     db.record_event("agent:lint", "lint-run", "", {"found": {r["kind"]: r["c"] for r in open_}})
     return {"open": {r["kind"]: r["c"] for r in open_},
             "fresh": {"dead-anchor": n1, "orphan-note": n2, "empty-section": n3,
-                      "stale-index": n4, "duplicate": n5, "contradiction": n6, "dup-suspect": n7}}
+                      "stale-index": n4, "duplicate": n5, "file-missing": n4b,
+                      "contradiction": n6, "dup-suspect": n7}}

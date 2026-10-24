@@ -103,8 +103,11 @@ uv run python -m app.kbstat search --kind notes|sources --q 查询   # 附件源
 
 ```
 data/
-├─ raw/      原始文件（sha256 内容寻址）——需同步
-├─ notes/    markdown 笔记 + 内嵌 .git——需同步（Syncthing 共享此目录）
+├─ notes/    层级化笔记区 + 内嵌 .git——需同步（Syncthing 共享此目录）
+│   ├─ <note_id>/note.md        每笔记一个目录，固定文件名
+│   ├─ <note_id>/<附件>          该笔记引用来源的原件（原始名或用户指定名；磁盘上可直接改名，系统按内容哈希自愈）
+│   ├─ _incoming/<sha256>       入库暂存（prepare 落盘 → run_ingest 移入笔记目录）
+│   └─ _unfiled/<source_id>/    无笔记来源的原件家
 ├─ state/    兴趣画像等状态 JSON——需同步
 └─ cache/    kb.db + vectors/（可重建缓存，不同步；rebuild-index 可全量重建）
 ```

@@ -93,7 +93,7 @@ def cmd_note(note_id: str) -> dict:
 
     if not db.one("SELECT id FROM notes WHERE id=?", (note_id,)):
         raise SystemExit(f"note not found: {note_id}")
-    p = paths.notes_dir() / f"{note_id}.md"
+    p = paths.notes_dir() / note_id / "note.md"
     md = p.read_text(encoding="utf-8")
     title = note_id
     # 预览剥掉 frontmatter 与 auto 区块标记注释（编辑器里打开的原始文件仍保留）

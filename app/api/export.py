@@ -44,7 +44,7 @@ def export_notes():
 def backup():
     root = paths.data_dir()
     files = []
-    for sub in ("raw", "notes", "state"):
+    for sub in ("notes", "state"):
         d = root / sub
         if d.exists():
             for p in d.rglob("*"):

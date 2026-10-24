@@ -14,11 +14,11 @@ log = logging.getLogger("kb.notes")
 # ---------------- 文件 IO ----------------
 
 def note_rel(note_id: str) -> str:
-    return f"notes/{note_id}.md"
+    return f"notes/{note_id}/note.md"
 
 
 def note_path(note_id: str):
-    return paths.notes_dir() / f"{note_id}.md"
+    return paths.notes_dir() / note_id / "note.md"
 
 
 def read_note(note_id: str) -> str:
@@ -119,19 +119,33 @@ def create_note(title: str, source_ids: list[str], note_type: str = "note") -> s
         "INSERT INTO notes(id, title, md_path, type, category_id, source_ids, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
         (note_id, title, note_rel(note_id), note_type, "", json.dumps(source_ids or [], ensure_ascii=False), "draft", db.utcnow(), db.utcnow()),
     )
+    # 建笔记即补齐附件（home 来源从暂存落位、其他来源放副本）；失败不阻塞建笔记
+    try:
+        from app.notes import attachments
+
+        attachments.ensure_note_attachments(note_id)
+    except Exception as e:
+        log.warning("ensure_note_attachments failed %s: %s", note_id, e)
     return note_id
 
 
 def import_note_files() -> int:
     """扫描 notes/ 目录，把同步带来的对端笔记文件注册进 notes 表。
 
+    布局：每笔记一个目录（<id>/note.md）；兼容旧平铺 <id>.md（对端仍是旧版时）。
     文件是唯一事实来源，DB 是可重建缓存：第二机首启 / DB 重建 / rebuild 后，
     对端笔记必须能从文件变可见（A3 演练发现此前缺失此路径）。
     已存在的行也刷新 metadata、sections 和向量；返回新注册条数。
     """
     d = paths.notes_dir()
-    files = sorted(d.glob("*.md")) if d.exists() else []
-    file_ids = {p.stem for p in files}
+    files: list[tuple[str, Path]] = []
+    if d.exists():
+        for p in sorted(d.glob("*/note.md")):
+            files.append((p.parent.name, p))
+        for p in sorted(d.glob("*.md")):  # 旧版对端同步来的平铺文件
+            if p.parent == d:
+                files.append((p.stem, p))
+    file_ids = {nid for nid, _ in files}
     # 文件是事实来源：对端删除同步到本机后，清理 DB、sections 和向量缓存。
     # startup_sync 会先消解 *.conflict-*，因此这里不会误删尚未合并的冲突主文件。
     for row in db.q("SELECT id, status FROM notes"):
@@ -148,13 +162,12 @@ def import_note_files() -> int:
         db.x("DELETE FROM category_items WHERE item_kind='note' AND item_id=?", (row["id"],))
         db.x("DELETE FROM notes WHERE id=?", (row["id"],))
     n = 0
-    for p in files:
-        nid = p.stem
+    for nid, p in files:
         try:
             md = p.read_text(encoding="utf-8")
             meta, _ = sections.parse_frontmatter(md)
         except Exception as e:
-            log.warning("note file import skipped %s: %s", p.name, e)
+            log.warning("note file import skipped %s: %s", p, e)
             continue
         existing = db.one("SELECT id, category_id FROM notes WHERE id=?", (nid,))
         if existing:
@@ -178,11 +191,22 @@ def import_note_files() -> int:
         doc = sections.parse_note(md)
         persist_sections(nid, doc)
         persist_vector(nid, doc)
+        # 附件补齐：对端笔记引用本机来源（或反向）时，确保该笔记目录有附件副本
+        try:
+            from app.notes import attachments
+
+            attachments.ensure_note_attachments(nid)
+        except Exception as e:
+            log.warning("ensure_note_attachments failed %s: %s", nid, e)
     return n
 
 
 def delete_note(note_id: str, actor: str = "user") -> None:
-    """删除笔记：文件 + DB + 向量 + 分类 + git（Web 与 MCP 共用）。"""
+    """删除笔记：目录（note.md + 附件副本）+ DB + 向量 + 分类 + git（Web 与 MCP 共用）。
+
+    canonical 原件不随目录丢：本笔记是某来源的 home 时，原件先挪到仍引用
+    该来源的其他笔记，或 _unfiled/<source_id>/。
+    """
     if not db.one("SELECT id FROM notes WHERE id=?", (note_id,)):
         raise ValueError("note not found")
     try:
@@ -192,9 +216,16 @@ def delete_note(note_id: str, actor: str = "user") -> None:
         get_vector_store().delete_notes([note_id])
     except Exception as e:
         log.warning("note vector cleanup failed %s: %s", note_id, e)
-    p = note_path(note_id)
-    if p.exists():
-        p.unlink()
+    from app.notes import attachments
+
+    row = db.one("SELECT source_ids FROM notes WHERE id=?", (note_id,))
+    for sid in json.loads((row or {}).get("source_ids") or "[]"):
+        attachments.relocate_canonical(note_id, sid)
+    d = paths.notes_dir() / note_id
+    if d.is_dir():
+        import shutil
+
+        shutil.rmtree(d, ignore_errors=True)
     db.x("DELETE FROM note_sections WHERE note_id=?", (note_id,))
     db.x("DELETE FROM anchors WHERE note_id=?", (note_id,))
     db.x("DELETE FROM category_items WHERE item_kind='note' AND item_id=?", (note_id,))

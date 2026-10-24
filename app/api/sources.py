@@ -12,7 +12,7 @@ import httpx
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from app.core import db, netguard, store, tasks, util
+from app.core import db, netguard, tasks, util
 from app.ingest import pipeline
 from app.notes import bibtex
 
@@ -227,16 +227,19 @@ def edit_segment(source_id: str, seq: int, body: dict):
 
 @router.get("/{source_id}/file")
 def get_file(source_id: str, inline: bool = False):
-    f = db.one("SELECT raw_path, filename FROM source_files WHERE source_id=? ORDER BY version DESC LIMIT 1", (source_id,))
-    if not f:
-        raise HTTPException(404, "no file")
-    p = store.resolve(f["raw_path"])
-    if not p.exists():
-        raise HTTPException(410, "raw file missing (re-upload or resync)")
+    from app.notes import attachments
+
+    # 记录路径缺失时按 sha256 自愈（用户在磁盘上改了附件名也能取到）
+    resolved = attachments.resolve_file(source_id)
+    if not resolved:
+        has_row = db.one("SELECT 1 FROM source_files WHERE source_id=?", (source_id,))
+        raise HTTPException(404 if not has_row else 410,
+                            "no file" if not has_row else "raw file missing (re-upload or resync)")
+    f, p = resolved
     if inline:
         mt = "application/pdf" if (f["filename"] or "").lower().endswith(".pdf") else None
-        return FileResponse(str(p), media_type=mt)
-    return FileResponse(str(p), filename=f["filename"])
+        return FileResponse(p, media_type=mt)
+    return FileResponse(p, filename=f["filename"])
 
 
 @router.post("/{source_id}/merge")
@@ -336,10 +339,11 @@ def retry_ingest_api(source_id: str):
     """失败/parsing 来源一键重跑：重解析 raw → 重跑入库链路（复用既有笔记，不重复建笔记）。"""
     if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
         raise HTTPException(404, "unknown source")
-    f = db.one("SELECT raw_path, filename FROM source_files WHERE source_id=? ORDER BY version DESC LIMIT 1", (source_id,))
-    if not f:
+    from app.notes import attachments
+
+    if not db.one("SELECT 1 FROM source_files WHERE source_id=?", (source_id,)):
         raise HTTPException(400, "no raw file to reparse")
-    if not store.resolve(f["raw_path"]).exists():
+    if not attachments.resolve_file(source_id):
         raise HTTPException(400, "raw file missing (re-upload first)")
     # 重跑幂等性由 _store_segments 的 INSERT OR REPLACE 保证（FTS 触发器/向量 upsert 同步幂等），
     # 这里不做预清理：预清理会在 job 中途失败时留下"段已删、新段未写"的更差状态

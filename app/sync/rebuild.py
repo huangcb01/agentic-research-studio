@@ -19,9 +19,21 @@ def apply_source_deletions() -> int:
     """应用同步来的来源删除 tombstone，清理本机可重建缓存。"""
     removed = 0
     vs = get_vector_store()
+    from app.notes import attachments
+
     for sid in sidecar.deleted_ids():
         if not db.one("SELECT id FROM sources WHERE id=?", (sid,)):
             continue
+        # 原件信息在删库前取好（source_files 行随 sources 级联删除）
+        file_rows = db.q("SELECT * FROM source_files WHERE source_id=?", (sid,))
+        chash = (db.one("SELECT dedup_key FROM sources WHERE id=?", (sid,)) or {}).get("dedup_key") or ""
+        ref_notes = [
+            r["id"]
+            for r in db.q(
+                "SELECT n.id FROM notes n, json_each(COALESCE(NULLIF(n.source_ids, ''), '[]')) je WHERE je.value = ?",
+                (sid,),
+            )
+        ]
         service.rewrite_source_refs(sid)
         seg_ids = [r["id"] for r in db.q("SELECT id FROM segments WHERE source_id=?", (sid,))]
         vs.delete_segments(seg_ids)
@@ -29,6 +41,10 @@ def apply_source_deletions() -> int:
         db.x("DELETE FROM category_items WHERE item_kind='source' AND item_id=?", (sid,))
         db.x("DELETE FROM pdf_highlights WHERE source_id=?", (sid,))
         db.x("DELETE FROM sources WHERE id=?", (sid,))
+        try:
+            attachments.cleanup_source_files(sid, ref_notes, file_rows, chash)
+        except Exception as e:
+            log.debug("attachment cleanup after tombstone failed %s: %s", sid, e)
         removed += 1
     return removed
 
@@ -73,8 +89,9 @@ def rebuild_all(job_id: str = "") -> dict:
              json.dumps(s.get("meta") or {}, ensure_ascii=False), s.get("created_at") or db.utcnow()),
         )
         db.x(
-            "INSERT OR IGNORE INTO source_files(id,source_id,raw_path,filename,version,ts) VALUES (?,?,?,?,1,?)",
-            (util.new_id("f_"), s["id"], s.get("raw_path", ""), s.get("filename", ""), db.utcnow()),
+            "INSERT OR IGNORE INTO source_files(id,source_id,raw_path,filename,version,sha256,ts) VALUES (?,?,?,?,1,?,?)",
+            (util.new_id("f_"), s["id"], s.get("raw_path", ""), s.get("filename", ""),
+             s.get("sha256", ""), db.utcnow()),
         )
         restored += 1
         existing.add(s["id"])

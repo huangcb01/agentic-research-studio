@@ -29,13 +29,23 @@ def test_fts5_chinese_search():
     assert rows and rows[0]["id"] == "seg1"
 
 
-def test_store_atomic_content_addressed(tmp_path):
-    path1, created1 = store.save_bytes(b"hello kb", "a.txt")
-    path2, created2 = store.save_bytes(b"hello kb", "b.txt")
+def test_store_incoming_content_addressed():
+    import hashlib
+
+    path1, created1 = store.save_incoming(b"hello kb")
+    path2, created2 = store.save_incoming(b"hello kb")
     assert path1 == path2 and created1 is True and created2 is False
+    assert path1 == f"notes/_incoming/{hashlib.sha256(b'hello kb').hexdigest()}"
     assert store.read_bytes(path1) == b"hello kb"
+    assert store.sha256_file(store.resolve(path1)) == hashlib.sha256(b"hello kb").hexdigest()
     with pytest.raises(ValueError):
         store.resolve("../../etc/passwd")
+    # resolve 只解析不创建（修复旧版 resolve 对缺失文件路径 mkdir 的坑）
+    assert not store.resolve("notes/_incoming/does-not-exist").exists()
+    # find_file_by_hash 支撑用户改名自愈
+    hit = store.find_file_by_hash(store.resolve(path1).parent, hashlib.sha256(b"hello kb").hexdigest())
+    assert hit and hit.read_bytes() == b"hello kb"
+    assert store.find_file_by_hash(store.resolve(path1).parent, "0" * 64) is None
 
 
 def test_mock_llm_note_writer():

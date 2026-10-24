@@ -27,7 +27,7 @@
      - 写门控：入库动作要求 KB `.env` 的 `KB_MCP_WRITABLE=1` + `KB_MCP_TOKEN`，否则提示关闭；
    - **笔记 section**：
      - 笔记列表（按更新时间）→ 详情 Markdown 预览（宿主 Markdown 组件；frontmatter / auto 区块标记已剥离）；
-     - 「在 Paseo 编辑器打开」：渲染工作区文件链接（`data/notes/<id>.md`），点击由宿主在文件标签打开——主区分屏后把文件 tab 拖到右窗格，即「Agent 对话｜笔记」并排，Markdown 面板切 Source 视图就是 Paseo 编辑器，Ctrl/Cmd+S 保存；
+     - 「在 Paseo 编辑器打开」：渲染工作区文件链接（`data/notes/<id>/note.md`），点击由宿主在文件标签打开——主区分屏后把文件 tab 拖到右窗格，即「Agent 对话｜笔记」并排，Markdown 面板切 Source 视图就是 Paseo 编辑器，Ctrl/Cmd+S 保存；
      - 「在 Web 打开」：Electron 宿主开工作区浏览器标签，其它平台开系统浏览器。
 
 3. **附件源**（composer 附件菜单「KB 笔记 / 来源」）

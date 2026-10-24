@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, HTTPException
 
 from app.core import db, util
 from app.notes import anchors, generator, sections, service, versions
+
+log = logging.getLogger("kb.api.notes")
 
 router = APIRouter()
 
@@ -107,6 +111,13 @@ def add_source(note_id: str, body: dict):
         sids.append(sid)
     new_md = generator.generate_note_md(doc.frontmatter.get("title", ""), sids, existing_md=old_md)
     service.persist_note(note_id, new_md, "ai")
+    # 新来源的附件副本补进笔记目录（失败不阻塞）
+    try:
+        from app.notes import attachments
+
+        attachments.ensure_note_attachments(note_id)
+    except Exception as e:
+        log.warning("ensure_note_attachments failed %s: %s", note_id, e)
     return get_note(note_id)
 
 

@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import json
 import logging
+from pathlib import Path
 
 from app.core import db, store, tasks, util
 from app.core.vectors import get_embedder, get_vector_store
@@ -36,12 +37,13 @@ def _detect_stype(filename: str, source_type: str) -> str:
 
 
 def prepare(data: bytes, filename: str, source_type: str = "", external_id: str = "", url: str = "") -> dict:
-    raw_rel, is_new = store.save_bytes(data, filename)
-    chash = raw_rel.rsplit("/", 1)[-1]  # 内容寻址路径 basename 即 sha256，免重复计算
+    # 原件先落暂存区（笔记此时还不存在）；run_ingest 建好笔记后移入笔记目录
+    raw_rel, is_new = store.save_incoming(data)
+    chash = raw_rel.rsplit("/", 1)[-1]  # 暂存路径 basename 即 sha256，免重复计算
     try:
         parsed = parsers.parse(data, filename, source_type)
     except Exception:
-        # 解析失败：删除本次新写的 raw，不留无主文件（重复内容不动）；清理失败不掩盖原错误
+        # 解析失败：删除本次新写的暂存件，不留无主文件（重复内容不动）；清理失败不掩盖原错误
         if is_new:
             with contextlib.suppress(Exception):
                 store.resolve(raw_rel).unlink(missing_ok=True)
@@ -62,15 +64,15 @@ def prepare(data: bytes, filename: str, source_type: str = "", external_id: str 
          "parsing", json.dumps(parsed.meta, ensure_ascii=False), ts),
     )
     db.x(
-        "INSERT INTO source_files(id,source_id,raw_path,filename,version,ts) VALUES (?,?,?,?,1,?)",
-        (util.new_id("f_"), source_id, raw_rel, filename, util.utcnow()),
+        "INSERT INTO source_files(id,source_id,raw_path,filename,version,sha256,ts) VALUES (?,?,?,?,1,?,?)",
+        (util.new_id("f_"), source_id, raw_rel, filename, chash, util.utcnow()),
     )
     # 来源元数据 sidecar：从机空库可经 rebuild-index 恢复 sources 表
     sidecar.write_source(
         {"id": source_id, "type": _detect_stype(filename, source_type), "title": title,
          "authors": parsed.authors, "external_id": external_id, "dedup_key": chash,
          "url": url, "created_at": ts, "meta": parsed.meta},
-        filename, raw_rel,
+        filename, raw_rel, chash,
     )
     return {"source_id": source_id, "title": title, "parsed": parsed, "raw": raw_rel, "suggestions": soft}
 
@@ -138,6 +140,13 @@ def run_ingest(source_id: str, parsed, job_id: str = "", note_id: str | None = N
             note_id = service.create_note(meta["title"], [source_id])
         md = generator.generate_note_md(meta["title"], [source_id])
         service.persist_note(note_id, md, "ai")
+        # 原件落位：_incoming 暂存 → 笔记目录（<note_id>/<原始文件名>），幂等
+        try:
+            from app.notes import attachments
+
+            attachments.place_to_note(source_id, note_id)
+        except Exception as e:
+            log.warning("attachment placement failed %s: %s", source_id, e)
 
         progress(0.85, "分类")
         _classify(source_id, note_id)
@@ -154,16 +163,18 @@ def run_ingest(source_id: str, parsed, job_id: str = "", note_id: str | None = N
 
 
 def retry_ingest(source_id: str) -> str:
-    """失败/parsing 来源一键重跑：重解析 raw → 重跑入库链路（复用既有笔记）。返回 job_id。"""
+    """失败/parsing 来源一键重跑：重解析原件 → 重跑入库链路（复用既有笔记）。返回 job_id。"""
     if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
         raise ValueError("unknown source")
-    f = db.one("SELECT raw_path, filename FROM source_files WHERE source_id=? ORDER BY version DESC LIMIT 1", (source_id,))
-    if not f:
+    from app.notes import attachments
+
+    if not db.one("SELECT id FROM source_files WHERE source_id=?", (source_id,)):
         raise ValueError("no raw file to reparse")
-    raw = store.resolve(f["raw_path"])
-    if not raw.exists():
+    resolved = attachments.resolve_file(source_id)  # 记录路径缺失时按 sha256 自愈（用户改名）
+    if not resolved:
         raise ValueError("raw file missing (re-upload first)")
-    parsed = parsers.parse(raw.read_bytes(), f["filename"], "")
+    f, raw = resolved
+    parsed = parsers.parse(Path(raw).read_bytes(), f["filename"], "")
     note = db.one(
         "SELECT n.id FROM notes n, json_each(COALESCE(NULLIF(n.source_ids, ''), '[]')) je "
         "WHERE je.value = ? ORDER BY n.updated_at DESC LIMIT 1",
@@ -173,11 +184,13 @@ def retry_ingest(source_id: str) -> str:
 
 
 def reindex_source(source_id: str) -> int:
-    f = db.one("SELECT raw_path, filename FROM source_files WHERE source_id=? ORDER BY version DESC LIMIT 1", (source_id,))
-    if not f:
+    from app.notes import attachments
+
+    resolved = attachments.resolve_file(source_id)
+    if not resolved:
         return 0
-    data = store.read_bytes(f["raw_path"])
-    parsed = parsers.parse(data, f["filename"])
+    f, raw = resolved
+    parsed = parsers.parse(Path(raw).read_bytes(), f["filename"])
     seg_ids = [r["id"] for r in db.q("SELECT id FROM segments WHERE source_id=?", (source_id,))]
     db.x("DELETE FROM segments WHERE source_id=?", (source_id,))
     get_vector_store().delete_segments(seg_ids)  # 用查出的真实 id 删向量（不再硬编码 range）
@@ -212,13 +225,23 @@ def edit_segment_text(source_id: str, seq: int, text: str, actor: str = "user") 
 
 
 def delete_source(source_id: str, actor: str = "user") -> None:
-    """删除来源：笔记引用改写 + 向量/索引/分类清理（Web 与 MCP 共用）。"""
-    from app.notes import service as note_service
+    """删除来源：笔记引用改写 + 向量/索引/分类/原件清理（Web 与 MCP 共用）。"""
+    from app.notes import attachments, service as note_service
 
     if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
         raise ValueError("unknown source")
     from app.core.vectors import get_vector_store
 
+    # 原件信息在删库前取好（source_files 行随 sources 级联删除）
+    file_rows = db.q("SELECT * FROM source_files WHERE source_id=?", (source_id,))
+    chash = (db.one("SELECT dedup_key FROM sources WHERE id=?", (source_id,)) or {}).get("dedup_key") or ""
+    ref_notes = [
+        r["id"]
+        for r in db.q(
+            "SELECT n.id FROM notes n, json_each(COALESCE(NULLIF(n.source_ids, ''), '[]')) je WHERE je.value = ?",
+            (source_id,),
+        )
+    ]
     note_service.rewrite_source_refs(source_id)
     vs = get_vector_store()
     seg_ids = [r["id"] for r in db.q("SELECT id FROM segments WHERE source_id=?", (source_id,))]
@@ -227,6 +250,11 @@ def delete_source(source_id: str, actor: str = "user") -> None:
     db.x("DELETE FROM category_items WHERE item_kind='source' AND item_id=?", (source_id,))
     db.x("DELETE FROM pdf_highlights WHERE source_id=?", (source_id,))
     db.x("DELETE FROM sources WHERE id=?", (source_id,))
+    # 原件清理：canonical + 暂存 + 各笔记目录副本（按 sha256 识别，用户改名也清得掉）
+    try:
+        attachments.cleanup_source_files(source_id, ref_notes, file_rows, chash)
+    except Exception as e:
+        log.warning("attachment cleanup failed %s: %s", source_id, e)
     try:
         from app.sync import sidecar
 
@@ -247,11 +275,30 @@ def merge_sources(source_id: str, duplicate_of: str, actor: str = "user") -> dic
     )
     if not src or not dst or src["id"] == dst["id"]:
         raise ValueError("invalid merge")
+    # 原件信息在删库前取好；受影响的笔记改写后要补齐 dst 的附件副本
+    src_files = db.q("SELECT * FROM source_files WHERE source_id=?", (source_id,))
+    src_chash = (db.one("SELECT dedup_key FROM sources WHERE id=?", (source_id,)) or {}).get("dedup_key") or ""
+    ref_notes = [
+        r["id"]
+        for r in db.q(
+            "SELECT n.id FROM notes n, json_each(COALESCE(NULLIF(n.source_ids, ''), '[]')) je WHERE je.value = ?",
+            (source_id,),
+        )
+    ]
+    from app.notes import attachments
+
     note_service.rewrite_source_refs(src["id"], dst["id"])
+    for nid in ref_notes:
+        with contextlib.suppress(Exception):
+            attachments.ensure_note_attachments(nid)
     n = reindex_source(dst["id"])
     db.x("DELETE FROM category_items WHERE item_kind='source' AND item_id=?", (src["id"],))
     db.x("DELETE FROM pdf_highlights WHERE source_id=?", (src["id"],))
     db.x("DELETE FROM sources WHERE id=?", (src["id"],))
+    try:
+        attachments.cleanup_source_files(source_id, ref_notes, src_files, src_chash)
+    except Exception as e:
+        log.warning("attachment cleanup after merge failed %s: %s", source_id, e)
     try:
         from app.sync import sidecar
 

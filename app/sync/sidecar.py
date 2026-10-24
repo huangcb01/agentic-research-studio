@@ -20,10 +20,11 @@ def _deleted_dir():
     return d
 
 
-def write_source(row: dict, filename: str, raw_path: str) -> None:
+def write_source(row: dict, filename: str, raw_path: str, sha256: str = "") -> None:
     payload = {k: row.get(k, "") for k in _FIELDS}
     payload["filename"] = filename
     payload["raw_path"] = raw_path
+    payload["sha256"] = sha256
     p = _dir() / f"{row['id']}.json"
     _deleted_dir().joinpath(f"{row['id']}.json").unlink(missing_ok=True)
     tmp = p.with_suffix(".json.tmp")

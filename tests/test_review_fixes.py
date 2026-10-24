@@ -58,8 +58,12 @@ def test_store_resolve_rejects_sibling_prefix():
     (evil / "secret.txt").write_text("EVIL", encoding="utf-8")
     with pytest.raises(ValueError):
         store.resolve(f"../{data.name}-evil/secret.txt")
-    # 合法路径不受影响
-    assert store.resolve("raw").is_dir()
+    # 合法路径不受影响（notes/ 由 paths 保证存在）
+    from app.core import paths
+
+    paths.notes_dir()
+    assert store.resolve("notes").is_dir()
+    assert store.resolve("notes").is_relative_to(data)
 
 
 # ---------------- P0-2 SSRF + 上传体积上限 ----------------
@@ -254,11 +258,11 @@ def test_prepare_parse_failure_cleans_raw():
     from app.core import store
     from app.ingest import pipeline
 
-    before = {str(p) for p in store.raw_root().rglob("*") if p.is_file()}
+    before = {str(p) for p in store.incoming_dir().rglob("*") if p.is_file()}
     with pytest.raises(Exception):  # noqa: B017  # 解析失败可能抛任意解析器异常
         pipeline.prepare(b"this is not a real pptx", "fake.pptx")
-    after = {str(p) for p in store.raw_root().rglob("*") if p.is_file()}
-    assert after - before == set(), f"解析失败留下无主 raw 文件: {after - before}"
+    after = {str(p) for p in store.incoming_dir().rglob("*") if p.is_file()}
+    assert after - before == set(), f"解析失败留下无主暂存文件: {after - before}"
 
 
 # ---------------- P2-16 gitnotes local ident ----------------

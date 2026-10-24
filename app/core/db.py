@@ -337,6 +337,8 @@ CREATE TABLE IF NOT EXISTS paper_qa_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_pqa_msgs_session ON paper_qa_messages(session_id);
 """),
+    # 笔记层级化：来源原件进笔记目录（附件，原始名/用户指定名），content hash 支撑改名自愈
+    (9, "ALTER TABLE source_files ADD COLUMN sha256 TEXT DEFAULT '';"),
 ]
 
 FTS_AVAILABLE = True
@@ -432,6 +434,13 @@ def init_db() -> None:
         apply_retention()
     except Exception as e:
         log.warning("apply_retention failed（缓存库可随时重建，忽略）: %s", e)
+    # 数据布局迁移（v9 笔记层级化）：幂等，失败不阻塞启动（文件迁移可下次再跑）
+    try:
+        from app.core import layout
+
+        layout.migrate_layout()
+    except Exception as e:
+        log.warning("layout migration failed（下次启动重试）: %s", e)
 
 
 def _args(args) -> tuple:
