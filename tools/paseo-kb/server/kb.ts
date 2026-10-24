@@ -4,7 +4,17 @@ import { dirname, isAbsolute, join } from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { kbSearch, kbSnapshot } from "../shared/kb";
+import {
+  kbFeedback,
+  kbIngest,
+  kbJobs,
+  kbNote,
+  kbNotes,
+  kbQa,
+  kbRadar,
+  kbSearch,
+  kbSnapshot,
+} from "../shared/kb";
 
 const MARKER = "app/mcp.py";
 
@@ -46,26 +56,28 @@ export function readKbEnv(repo: string): KbEnv {
 
 // ---------------- RPC：kbstat 快照 ----------------
 
-function runKbstat(repo: string, args: string[]): Promise<unknown> {
+function runKb(repo: string, args: string[], timeoutMs: number, module = "app.kbui"): Promise<unknown> {
   return new Promise((resolve, reject) => {
     execFile(
       "uv",
-      ["run", "python", "-m", "app.kbstat", ...args],
-      { cwd: repo, timeout: 20_000, maxBuffer: 10 * 1024 * 1024 },
+      ["run", "python", "-m", module, ...args],
+      { cwd: repo, timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) {
-          reject(new Error(`kbstat 失败: ${(stderr || err.message).slice(0, 500)}`));
+          reject(new Error(`${module} 失败: ${(stderr || err.message).slice(0, 500)}`));
           return;
         }
         try {
           resolve(JSON.parse(stdout));
         } catch {
-          reject(new Error("kbstat 输出不是 JSON"));
+          reject(new Error(`${module} 输出不是 JSON`));
         }
       },
     );
   });
 }
+
+const runKbstat = (repo: string, args: string[]) => runKb(repo, args, 20_000, "app.kbstat");
 
 export async function snapshot({ repo }: RpcInput<typeof kbSnapshot>) {
   const root = findKbRepo(repo);
@@ -162,4 +174,59 @@ export async function search({ query }: RpcInput<typeof kbSearch>, context: Plug
     }
   }
   return { items };
+}
+
+// ---------------- RPC：UI 面板（kbui） ----------------
+
+function requireKbRepo(repo: string): string {
+  const root = findKbRepo(repo);
+  if (!root) throw new Error("该工作区不是知识库（未找到 app/mcp.py）");
+  return root;
+}
+
+export async function radar({ repo }: RpcInput<typeof kbRadar>) {
+  return (await runKb(requireKbRepo(repo), ["radar", "--limit", "30"], 30_000)) as z.input<
+    typeof kbRadar.output
+  >;
+}
+
+export async function qa({ repo, recId, question }: RpcInput<typeof kbQa>) {
+  const args = question ? ["qa", recId, question] : ["qa", recId];
+  // 带问题 = 一轮 LLM 调用（入库后含全文检索），可能 30~120s
+  return (await runKb(requireKbRepo(repo), args, 300_000)) as z.input<typeof kbQa.output>;
+}
+
+export async function feedback({ repo, recId, status }: RpcInput<typeof kbFeedback>) {
+  return (await runKb(requireKbRepo(repo), ["feedback", recId, status], 30_000)) as z.input<
+    typeof kbFeedback.output
+  >;
+}
+
+export async function ingest({ repo, arxivId }: RpcInput<typeof kbIngest>) {
+  const root = requireKbRepo(repo);
+  const env = readKbEnv(root);
+  if (!env.writable || !env.token) {
+    throw new Error("写操作已关闭：请在 KB 仓库 .env 设置 KB_MCP_WRITABLE=1 与 KB_MCP_TOKEN");
+  }
+  // 等价 Web POST /api/sources/arxiv：新论文下载入库，failed 来源自动转重试
+  return (await runKb(root, ["ingest", arxivId], 300_000)) as z.input<typeof kbIngest.output>;
+}
+
+export async function notes({ repo }: RpcInput<typeof kbNotes>) {
+  return (await runKb(requireKbRepo(repo), ["notes"], 30_000)) as z.input<typeof kbNotes.output>;
+}
+
+export async function note({ repo, noteId }: RpcInput<typeof kbNote>) {
+  const root = requireKbRepo(repo);
+  const res = (await runKb(root, ["note", noteId], 30_000)) as {
+    note_id: string;
+    title: string;
+    relpath: string;
+    md: string;
+  };
+  return { ...res, web_url: `${webBase()}/#/notes/${encodeURIComponent(noteId)}` };
+}
+
+export async function jobs({ repo }: RpcInput<typeof kbJobs>) {
+  return (await runKb(requireKbRepo(repo), ["jobs"], 15_000)) as z.input<typeof kbJobs.output>;
 }

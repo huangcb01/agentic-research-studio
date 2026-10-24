@@ -55,3 +55,71 @@ export const kbAttach = defineAttachmentSource({
   searchPlaceholder: "搜索笔记与来源…",
   search: kbSearch,
 });
+
+// ---------------- UI 面板数据源（kbui CLI） ----------------
+// 面板数据结构与 Web API 同源，字段较松散，用 unknown / passthrough 防御。
+
+export const kbRadar = defineRpc({
+  name: "kb.radar",
+  input: z.object({ repo: z.string() }),
+  output: z.object({
+    run: z.record(z.string(), z.unknown()).nullable().optional(),
+    items: z.array(z.record(z.string(), z.unknown())),
+  }),
+});
+
+export const kbQa = defineRpc({
+  name: "kb.qa",
+  input: z.object({ repo: z.string(), recId: z.string(), question: z.string().optional() }),
+  output: z.object({
+    session_id: z.string(),
+    messages: z.array(
+      z.object({ role: z.string(), content: z.string(), ts: z.string().optional() }),
+    ),
+    answer: z.string().optional(),
+  }),
+});
+
+export const kbFeedback = defineRpc({
+  name: "kb.feedback",
+  input: z.object({ repo: z.string(), recId: z.string(), status: z.string() }),
+  output: z.object({ ok: z.boolean() }),
+});
+
+export const kbIngest = defineRpc({
+  name: "kb.ingest",
+  input: z.object({ repo: z.string(), arxivId: z.string() }),
+  output: z.object({
+    source_id: z.string().optional(),
+    job_id: z.string().optional(),
+    status: z.string().optional(),
+    retried: z.boolean().optional(),
+    duplicate_of: z.string().optional(),
+    title: z.string().optional(),
+    authors: z.string().optional(),
+  }),
+});
+
+export const kbNotes = defineRpc({
+  name: "kb.notes",
+  input: z.object({ repo: z.string() }),
+  output: z.object({ notes: z.array(z.record(z.string(), z.unknown())) }),
+});
+
+export const kbNote = defineRpc({
+  name: "kb.note",
+  input: z.object({ repo: z.string(), noteId: z.string() }),
+  output: z.object({
+    note_id: z.string(),
+    title: z.string(),
+    relpath: z.string(),
+    md: z.string(),
+    web_url: z.string(),
+  }),
+});
+
+export const kbJobs = defineRpc({
+  name: "kb.jobs",
+  input: z.object({ repo: z.string() }),
+  output: z.object({ jobs: z.array(z.record(z.string(), z.unknown())) }),
+});

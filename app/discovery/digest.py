@@ -116,7 +116,7 @@ def latest(limit: int = 20) -> dict:
         return {"run": None, "items": [], "profile": profile.get()}
     rows = db.q(
         "SELECT r.*, p.title, p.authors, p.abstract, p.url, p.pdf_url, p.published, "
-        "s.id AS source_id, s.status AS source_status "
+        "p.external_id, s.id AS source_id, s.status AS source_status "
         "FROM recommendations r JOIN papers p ON p.id=r.paper_id "
         "LEFT JOIN sources s ON s.external_id = p.external_id "
         "WHERE r.run_id=? ORDER BY r.score DESC LIMIT ?",

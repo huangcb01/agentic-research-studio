@@ -18,6 +18,19 @@
    - 检索走 `app.kbstat search`（笔记全文快照 / 来源片段摘录），服务端从 daemon workspace 列表自动发现 KB 仓库；
    - 附件 URL 指向 Tailscale 可达的 Web 界面（`/#/notes/<id>`）。
 
+4. **KB 雷达面板**（workspace tab「KB 雷达」）
+   - 最新雷达推荐：评分 / 标题 / 作者 / TL;DR / 推荐理由，60s 自动刷新；
+   - 每条三个动作，状态与 Web 一致：
+     - 「问答」展开多轮追问框（服务端持久会话，入库后回答自动引用该论文全文片段；消息用 RN Markdown 渲染）；
+     - 「入库」= Web 的 `POST /api/sources/arxiv`（failed 来源自动转重试；已入库/入库中按钮禁用），任务每 4s 轮询，完成后自动刷新状态；
+     - 「忽略」= 推荐反馈（已忽略按钮禁用）。
+   - 写门控：入库动作要求 KB `.env` 的 `KB_MCP_WRITABLE=1` + `KB_MCP_TOKEN`，否则提示关闭。
+
+5. **KB 笔记面板**（workspace tab「KB 笔记」）
+   - 笔记列表（按更新时间）→ 详情 Markdown 预览（frontmatter / auto 区块标记已剥离）；
+   - 「在 Paseo 编辑器打开」：显示笔记文件相对路径（`data/notes/<id>.md`，本工作区内），在「文件」面板打开该文件、Markdown 面板切 Source 视图即 Paseo 编辑器；
+   - 「在 Web 打开」：Electron 宿主开工作区浏览器标签，其它平台开系统浏览器。
+
 ## 开发
 
 ```bash
@@ -29,5 +42,5 @@ paseo plugin ls / paseo plugin logs paseo-kb
 
 ## 依赖
 
-- KB 侧：`app/mcp.py`（MCP server）、`app/kbstat.py`（状态 CLI）、`app/workers/`（detached 任务）
+- KB 侧：`app/mcp.py`（MCP server）、`app/kbstat.py`（状态 CLI）、`app/kbui.py`（面板数据/动作 CLI）、`app/workers/`（detached 任务）
 - 主机：`uv`（daemon PATH 内）、`tailscale`（附件 URL，缺失时回退 127.0.0.1）
