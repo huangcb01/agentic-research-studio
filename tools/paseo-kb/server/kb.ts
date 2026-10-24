@@ -325,7 +325,46 @@ export async function note({ repo, noteId }: RpcInput<typeof kbNote>) {
         relpath: string;
         md: string;
       });
-  return { ...base, web_url: `${webBase()}/#/notes/${encodeURIComponent(noteId)}` };
+  const md = await renderCites(root, base.md);
+  return { ...base, md, web_url: `${webBase()}/#/notes/${encodeURIComponent(noteId)}` };
+}
+
+// ---------------- 行内引用锚点 → 编号引文 ----------------
+// 笔记 AI 区块含行内锚点 [[@src:SID#SEQ]]（指向来源片段；Web 前端渲染为可点击引用链接）。
+// 宿主 Markdown 组件不认识该语法，这里做展示层转换：行内变 [1] [2] …，
+// 文末追加「引文」列表（来源标题 + 段号，可点击跳 Web 来源对应段）。仅展示，不改盘上文件。
+
+const ANCHOR_RE = /\[\[@src:([A-Za-z0-9_\-]+)#(\d+)\]\]/g;
+
+async function renderCites(root: string, md: string): Promise<string> {
+  const seen: Array<{ sid: string; seq: number }> = [];
+  const num = new Map<string, number>();
+  for (const m of md.matchAll(ANCHOR_RE)) {
+    const key = `${m[1]}#${m[2]}`;
+    if (!num.has(key)) {
+      num.set(key, seen.length + 1);
+      seen.push({ sid: m[1], seq: Number(m[2]) });
+    }
+  }
+  if (!seen.length) return md;
+  let out = md;
+  for (const { sid, seq } of seen) {
+    out = out.split(`[[@src:${sid}#${seq}]]`).join(`[${num.get(`${sid}#${seq}`)}]`);
+  }
+  const base = webBase();
+  const titleOf = new Map<string, string>();
+  for (const sid of [...new Set(seen.map((a) => a.sid))]) {
+    const r = (await kbApi(root, `/api/sources/${encodeURIComponent(sid)}`)) as { title?: string } | null;
+    const t = r?.title || sid;
+    titleOf.set(sid, t.length > 40 ? `${t.slice(0, 40)}…` : t);
+  }
+  const refs = seen
+    .map(
+      (a, i) =>
+        `${i + 1}. [${titleOf.get(a.sid) ?? a.sid} · 段 ${a.seq}](${base}/#/sources/${a.sid}?seg=${a.seq})`,
+    )
+    .join("\n");
+  return `${out.trimEnd()}\n\n**引文**\n${refs}\n`;
 }
 
 export async function jobs({ repo }: RpcInput<typeof kbJobs>) {
