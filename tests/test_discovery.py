@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.core import db
+from app.core import db, util
 from app.discovery import digest
 from app.discovery.sources import arxiv
 from app.ingest import pipeline
@@ -104,6 +104,21 @@ def test_noted_title_deduped_against_sources():
     kws = profile.get()["keywords"]
     # 去重后 target 频次=1（与 beta/one 并列），若双重加权则 target=2 会排到它们前面
     assert kws.index("one") < kws.index("target")
+
+
+def test_latest_marks_ingested_state():
+    """已入库来源应让 latest() 标 ingested（前端据此把按钮置为已入库/禁用）。"""
+    papers = [
+        {"external_id": "2401.77777", "title": "Ingested Paper", "authors": "A",
+         "abstract": "some abstract.", "url": "u", "pdf_url": "p",
+         "published": "2024-01-01", "venue": "arXiv"},
+    ]
+    digest.run(papers=papers)
+    assert digest.latest()["items"][0]["ingested"] == ""
+
+    db.x("INSERT INTO sources(id, type, title, external_id, status, created_at) VALUES (?,?,?,?,?,?)",
+         ("src_ing", "paper", "Ingested Paper", "2401.77777", "ready", util.utcnow()))
+    assert digest.latest()["items"][0]["ingested"] == "ready"
 
 
 def test_ask_paper_multi_turn():

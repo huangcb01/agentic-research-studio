@@ -115,14 +115,18 @@ def latest(limit: int = 20) -> dict:
     if not run:
         return {"run": None, "items": [], "profile": profile.get()}
     rows = db.q(
-        "SELECT r.*, p.title, p.authors, p.abstract, p.url, p.pdf_url, p.published "
-        "FROM recommendations r JOIN papers p ON p.id=r.paper_id WHERE r.run_id=? ORDER BY r.score DESC LIMIT ?",
+        "SELECT r.*, p.title, p.authors, p.abstract, p.url, p.pdf_url, p.published, "
+        "s.id AS source_id, s.status AS source_status "
+        "FROM recommendations r JOIN papers p ON p.id=r.paper_id "
+        "LEFT JOIN sources s ON s.external_id = p.external_id "
+        "WHERE r.run_id=? ORDER BY r.score DESC LIMIT ?",
         (run["id"], limit),
     )
     items = []
     for r in rows:
         reasons = util.jloads(r["reasons"], {})
-        items.append({**r, "tldr": reasons.get("tldr", ""), "why_you": reasons.get("why_you", "")})
+        items.append({**r, "tldr": reasons.get("tldr", ""), "why_you": reasons.get("why_you", ""),
+                      "ingested": r["source_status"] if r.get("source_id") else ""})
     return {"run": run, "items": items, "profile": profile.get()}
 
 

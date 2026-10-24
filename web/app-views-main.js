@@ -48,8 +48,12 @@ async function viewRadar() {
       ${it.why_you ? `<div class="why">为什么推给你：${esc(it.why_you)}</div>` : ""}
       <div class="fb-row">
         <button class="btn mini" data-ask>问答</button>
-        <button class="btn mini" data-ingest>入库</button>
-        <button class="btn mini danger" data-fb="ignored">忽略</button>
+        ${it.ingested === "ready" || it.ingested === "parsing"
+          ? `<button class="btn mini" disabled title="${it.ingested === "parsing" ? "入库任务进行中" : "该论文已在资料库中"}">${it.ingested === "parsing" ? "入库中…" : "已入库"}</button>`
+          : `<button class="btn mini" data-ingest>入库</button>`}
+        ${it.status === "ignored" || it.status === "blacklisted"
+          ? `<button class="btn mini danger" disabled title="已标记忽略">已忽略</button>`
+          : `<button class="btn mini danger" data-fb="ignored">忽略</button>`}
       </div>
       <div class="ask-box" hidden>
         <div class="ask-msgs"></div>
