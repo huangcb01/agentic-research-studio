@@ -13,6 +13,8 @@
 2. **知识库统一面板**（「知识库」tab，`locations: ["workspace", "explorer"]`）
    - 两个位置都能打开：右侧边栏（Explorer）或主窗口「新建标签页」——按布局需要任选；
    - 3 个旧 tab（知识库/KB 雷达/KB 笔记）已收敛为本面板，若还留着直接关闭；
+   - 数据通道双轨：Web 服务在跑时走本地 REST（`/api/notes`、`/api/digest/latest`、`/api/jobs`、`/api/admin/stats` 等，5~15ms），服务未运行时自动回退 `uv run app.kbui/kbstat` 子进程（~1s）；
+   - 三个 section 常驻挂载（display 切换）：切换零延迟，雷达问答/入库中状态不丢；
    - 面板内「雷达 / 笔记 / 总览」三个 section 切换，激活 section 与选中笔记经 `useTabState` 持久化（关 tab / 重启应用后恢复）；
    - **总览 section**：数据源 `python -m app.kbstat`（不依赖 uvicorn 运行）：服务探活 / 来源·笔记·片段·分类计数 / 同步冲突 / 最新雷达 Top5 / 最近任务 / 最近事件；30s 自动刷新 + 手动刷新；
    - **雷达 section**：

@@ -22,10 +22,7 @@ import json
 import os
 import sys
 
-from fastapi import HTTPException
-
 from app.core import db, paths
-from app.discovery import digest
 
 
 def _emit(obj: dict) -> None:
@@ -34,12 +31,16 @@ def _emit(obj: dict) -> None:
 
 
 def cmd_radar(limit: int) -> dict:
+    from app.discovery import digest  # 懒加载：radar/qa/feedback 才需要重导入链
+
     res = digest.latest(limit=limit)
     # profile 较大且面板用不到，只留 run + items
     return {"run": res.get("run"), "items": res.get("items", [])}
 
 
 def cmd_qa(rec_id: str, question: str | None) -> dict:
+    from app.discovery import digest
+
     if not question:
         sess = digest.paper_qa_session(rec_id)
         return {"session_id": sess.get("session_id", ""), "messages": sess.get("messages", [])}
@@ -50,10 +51,14 @@ def cmd_qa(rec_id: str, question: str | None) -> dict:
 
 
 def cmd_feedback(rec_id: str, status: str) -> dict:
+    from app.discovery import digest
+
     return digest.feedback(rec_id, status)
 
 
 def cmd_ingest(arxiv_id: str) -> dict:
+    from fastapi import HTTPException
+
     from app.api.sources import add_arxiv
 
     try:
@@ -63,30 +68,47 @@ def cmd_ingest(arxiv_id: str) -> dict:
 
 
 def cmd_notes(q: str) -> dict:
-    from app.api.notes import list_notes
+    """列表 = 一条 SQL（与 Web list_notes 同查询）；不导入 app.api.notes 的重模块链。"""
+    from app.core import util
 
-    return list_notes(q=q, limit=200)
+    conds, args = [], []
+    if q:
+        conds.append("title LIKE ?")
+        args.append(f"%{q}%")
+    where = (" WHERE " + " AND ".join(conds)) if conds else ""
+    rows = db.q(
+        f"SELECT id, title, status, created_at, updated_at, source_ids FROM notes{where} "
+        "ORDER BY updated_at DESC LIMIT 200",
+        (*args, 200),
+    )
+    for r in rows:
+        r["source_ids"] = util.jloads(r["source_ids"], [])
+    return {"notes": rows}
 
 
 def cmd_note(note_id: str) -> dict:
+    """直读笔记文件 + 解析 frontmatter title（与 Web get_note 同源数据；
+    不导入 app.api.notes 的重模块链，服务未运行时也只要 ~1s）。"""
     import re
 
-    from app.api.notes import get_note
-
-    res = get_note(note_id)
-    md = res.get("md", "")
-    fm = res.get("frontmatter") or {}
+    if not db.one("SELECT id FROM notes WHERE id=?", (note_id,)):
+        raise SystemExit(f"note not found: {note_id}")
+    p = paths.notes_dir() / f"{note_id}.md"
+    md = p.read_text(encoding="utf-8")
+    title = note_id
     # 预览剥掉 frontmatter 与 auto 区块标记注释（编辑器里打开的原始文件仍保留）
     if md.startswith("---"):
         end = md.find("\n---", 3)
         if 0 < end < 2000:
+            m = re.search(r"^title:\s*(.+?)\s*$", md[:end], flags=re.M)
+            if m:
+                title = m.group(1).strip("\"'")
             md = md[end + 4 :].lstrip("\n")
     md = re.sub(r"<!--.*?-->\s*", "", md, flags=re.S)
-    p = paths.notes_dir() / f"{note_id}.md"
     rel = os.path.relpath(str(p), os.getcwd())
     return {
         "note_id": note_id,
-        "title": fm.get("title") or note_id,
+        "title": title,
         "relpath": rel,
         "md": md,
     }

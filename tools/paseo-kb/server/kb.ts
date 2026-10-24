@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
@@ -35,9 +35,10 @@ export interface KbEnv {
   writable: boolean;
   token: string | null;
   dataDir: string | null;
+  port: number | null;
 }
 
-/** 读 KB 仓库 .env：写门控开关 / token / 数据目录（相对路径按仓库根解析）。 */
+/** 读 KB 仓库 .env：写门控开关 / token / 数据目录 / 端口（相对路径按仓库根解析）。 */
 export function readKbEnv(repo: string): KbEnv {
   try {
     const env = readFileSync(join(repo, ".env"), "utf8");
@@ -48,9 +49,11 @@ export function readKbEnv(repo: string): KbEnv {
     const token = pick("KB_MCP_TOKEN");
     let dataDir = pick("KB_DATA_DIR") || null;
     if (dataDir && !isAbsolute(dataDir)) dataDir = join(repo, dataDir);
-    return { writable, token: writable && token ? token : null, dataDir };
+    const portRaw = parseInt(pick("KB_PORT"), 10);
+    const port = Number.isFinite(portRaw) && portRaw > 0 ? portRaw : null;
+    return { writable, token: writable && token ? token : null, dataDir, port };
   } catch {
-    return { writable: false, token: null, dataDir: null };
+    return { writable: false, token: null, dataDir: null, port: null };
   }
 }
 
@@ -79,10 +82,71 @@ function runKb(repo: string, args: string[], timeoutMs: number, module = "app.kb
 
 const runKbstat = (repo: string, args: string[]) => runKb(repo, args, 20_000, "app.kbstat");
 
+// ---------------- HTTP 快路径 ----------------
+// Web 服务（uvicorn，同机）跑着时直接调 REST：2~20ms。服务未运行/超时则返回 null，
+// 由各 handler 回退到 `uv run` 子进程（与 Web 同一代码路径，只是慢）。
+
+const API_TIMEOUT_MS = 2_500;
+
+async function kbApi(root: string, path: string): Promise<unknown | null> {
+  const env = readKbEnv(root);
+  const base = `http://127.0.0.1:${env.port ?? 8000}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${base}${path}`, { signal: ctrl.signal });
+    if (!res.ok) return null;
+    return (await res.json()) as unknown;
+  } catch {
+    return null; // 连接拒绝（服务未运行）/ 超时 / 非 JSON
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function snapshot({ repo }: RpcInput<typeof kbSnapshot>) {
   const root = findKbRepo(repo);
   if (!root) throw new Error("该工作区不是知识库（未找到 app/mcp.py）");
+  const viaApi = await snapshotViaApi(root);
+  if (viaApi) return viaApi;
   return (await runKbstat(root, [])) as z.input<typeof kbSnapshot.output>;
+}
+
+/** Web 服务在跑时并行拉 5 个端点拼出与 kbstat 同形状的快照；任一部分失败返回 null。 */
+async function snapshotViaApi(root: string): Promise<z.input<typeof kbSnapshot.output> | null> {
+  const env = readKbEnv(root);
+  const port = env.port ?? 8000;
+  try {
+    const [health, stats, digestRes, jobsRes, eventsRes] = await Promise.all([
+      kbApi(root, "/healthz"),
+      kbApi(root, "/api/admin/stats"),
+      kbApi(root, "/api/digest/latest?limit=10"),
+      kbApi(root, "/api/jobs?limit=10"),
+      kbApi(root, "/api/admin/events?limit=20"),
+    ]);
+    if (!health || !stats || !digestRes || !jobsRes || !eventsRes) return null;
+    const h = health as Record<string, unknown>;
+    const counts = (stats as { counts?: unknown }).counts;
+    if (!counts || typeof counts !== "object") return null;
+    return {
+      version: String(h.version ?? ""),
+      llm_mode: String(h.llm_mode ?? ""),
+      embed_mode: String(h.embed_mode ?? ""),
+      is_primary: Boolean(h.is_primary),
+      data_dir: env.dataDir ?? join(root, "data"),
+      service: { up: true, port, health: h },
+      counts: counts as z.input<typeof kbSnapshot.output>["counts"],
+      latest_digest: digestRes,
+      recent_events: ((eventsRes as { events?: unknown[] }).events ?? []) as z.input<
+        typeof kbSnapshot.output
+      >["recent_events"],
+      recent_jobs: ((jobsRes as { jobs?: unknown[] }).jobs ?? []) as z.input<
+        typeof kbSnapshot.output
+      >["recent_jobs"],
+    };
+  } catch {
+    return null;
+  }
 }
 
 // ---------------- RPC：附件源检索 ----------------
@@ -185,9 +249,16 @@ function requireKbRepo(repo: string): string {
 }
 
 export async function radar({ repo }: RpcInput<typeof kbRadar>) {
-  return (await runKb(requireKbRepo(repo), ["radar", "--limit", "30"], 30_000)) as z.input<
-    typeof kbRadar.output
-  >;
+  const root = requireKbRepo(repo);
+  const res = await kbApi(root, "/api/digest/latest?limit=30");
+  if (res) {
+    const r = res as { run?: unknown; items?: unknown[] };
+    return {
+      run: (r.run ?? null) as z.input<typeof kbRadar.output>["run"],
+      items: (r.items ?? []) as z.input<typeof kbRadar.output>["items"],
+    };
+  }
+  return (await runKb(root, ["radar", "--limit", "30"], 30_000)) as z.input<typeof kbRadar.output>;
 }
 
 export async function qa({ repo, recId, question }: RpcInput<typeof kbQa>) {
@@ -213,20 +284,53 @@ export async function ingest({ repo, arxivId }: RpcInput<typeof kbIngest>) {
 }
 
 export async function notes({ repo }: RpcInput<typeof kbNotes>) {
-  return (await runKb(requireKbRepo(repo), ["notes"], 30_000)) as z.input<typeof kbNotes.output>;
+  const root = requireKbRepo(repo);
+  const res = await kbApi(root, "/api/notes?limit=200");
+  if (res) return res as z.input<typeof kbNotes.output>;
+  return (await runKb(root, ["notes"], 30_000)) as z.input<typeof kbNotes.output>;
+}
+
+/** 把 Web get_note 的原始响应映射为面板形状（与 kbui note 同规则：剥 frontmatter + auto 区块标记）。 */
+function noteFromApi(root: string, res: unknown, noteId: string): {
+  note_id: string;
+  title: string;
+  relpath: string;
+  md: string;
+} {
+  const r = res as { md?: string; frontmatter?: Record<string, unknown> };
+  let md = r.md ?? "";
+  if (md.startsWith("---")) {
+    const end = md.indexOf("\n---", 3);
+    if (end > 0 && end < 2000) md = md.slice(end + 4).replace(/^\n+/, "");
+  }
+  md = md.replace(/<!--[\s\S]*?-->\s*/g, "");
+  const env = readKbEnv(root);
+  const notesDir = env.dataDir ? join(env.dataDir, "notes") : join(root, "data", "notes");
+  return {
+    note_id: noteId,
+    title: String(r.frontmatter?.title || noteId),
+    relpath: relative(root, join(notesDir, `${noteId}.md`)),
+    md,
+  };
 }
 
 export async function note({ repo, noteId }: RpcInput<typeof kbNote>) {
   const root = requireKbRepo(repo);
-  const res = (await runKb(root, ["note", noteId], 30_000)) as {
-    note_id: string;
-    title: string;
-    relpath: string;
-    md: string;
-  };
-  return { ...res, web_url: `${webBase()}/#/notes/${encodeURIComponent(noteId)}` };
+  const res = await kbApi(root, `/api/notes/${encodeURIComponent(noteId)}`);
+  const base = res
+    ? noteFromApi(root, res, noteId)
+    : ((await runKb(root, ["note", noteId], 30_000)) as {
+        note_id: string;
+        title: string;
+        relpath: string;
+        md: string;
+      });
+  return { ...base, web_url: `${webBase()}/#/notes/${encodeURIComponent(noteId)}` };
 }
 
 export async function jobs({ repo }: RpcInput<typeof kbJobs>) {
-  return (await runKb(requireKbRepo(repo), ["jobs"], 15_000)) as z.input<typeof kbJobs.output>;
+  const root = requireKbRepo(repo);
+  const res = await kbApi(root, "/api/jobs?limit=5");
+  if (res) return res as z.input<typeof kbJobs.output>;
+  return (await runKb(root, ["jobs"], 15_000)) as z.input<typeof kbJobs.output>;
 }

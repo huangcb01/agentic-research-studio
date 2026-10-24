@@ -174,6 +174,23 @@ def events(limit: int = 100):
     return {"events": db.q("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))}
 
 
+@router.get("/stats")
+def stats():
+    """库规模计数（Paseo 插件总览面板 HTTP 快路径用；与 kbstat.snapshot 的 counts 同逻辑）。"""
+    src_by_status = {r["status"]: r["c"] for r in db.q("SELECT status, COUNT(*) c FROM sources GROUP BY status")}
+    notes_dir = paths.notes_dir()
+    return {
+        "counts": {
+            "sources": sum(src_by_status.values()),
+            "sources_by_status": src_by_status,
+            "notes": (db.one("SELECT COUNT(*) c FROM notes") or {}).get("c", 0),
+            "segments": (db.one("SELECT COUNT(*) c FROM segments") or {}).get("c", 0),
+            "categories": (db.one("SELECT COUNT(*) c FROM categories") or {}).get("c", 0),
+            "conflict_files": len(list(notes_dir.glob("*.conflict-*"))) if notes_dir.exists() else 0,
+        }
+    }
+
+
 @router.post("/login")
 def login(body: dict):
     tok = auth.login(body.get("password", ""))

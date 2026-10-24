@@ -58,11 +58,16 @@ export function KbExplorerPanel(props: PluginWorkspacePanelProps) {
           <Text style={chipText(state.section === "dash")}>总览</Text>
         </Pressable>
       </View>
-      {state.section === "radar" && <KbRadarPanel {...props} />}
-      {state.section === "notes" && (
+      {/* 三个 section 常驻挂载（display 切换）：切换零延迟，且雷达问答/入库中状态不丢 */}
+      <View style={{ flex: 1, display: state.section === "radar" ? "flex" : "none" }}>
+        <KbRadarPanel {...props} />
+      </View>
+      <View style={{ flex: 1, display: state.section === "notes" ? "flex" : "none" }}>
         <KbNotesPanel {...props} sel={state.sel} onSelect={(sel) => setState({ ...state, sel })} />
-      )}
-      {state.section === "dash" && <KbPanel {...props} />}
+      </View>
+      <View style={{ flex: 1, display: state.section === "dash" ? "flex" : "none" }}>
+        <KbPanel {...props} />
+      </View>
     </View>
   );
 }
