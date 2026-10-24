@@ -21,14 +21,15 @@
 4. **KB 雷达面板**（workspace tab「KB 雷达」）
    - 最新雷达推荐：评分 / 标题 / 作者 / TL;DR / 推荐理由，60s 自动刷新；
    - 每条三个动作，状态与 Web 一致：
-     - 「问答」展开多轮追问框（服务端持久会话，入库后回答自动引用该论文全文片段；消息用 RN Markdown 渲染）；
+     - 「问答」展开多轮追问框（服务端持久会话，入库后回答自动引用该论文全文片段；消息用宿主 Markdown 组件渲染）；
      - 「入库」= Web 的 `POST /api/sources/arxiv`（failed 来源自动转重试；已入库/入库中按钮禁用），任务每 4s 轮询，完成后自动刷新状态；
      - 「忽略」= 推荐反馈（已忽略按钮禁用）。
    - 写门控：入库动作要求 KB `.env` 的 `KB_MCP_WRITABLE=1` + `KB_MCP_TOKEN`，否则提示关闭。
 
 5. **KB 笔记面板**（workspace tab「KB 笔记」）
-   - 笔记列表（按更新时间）→ 详情 Markdown 预览（frontmatter / auto 区块标记已剥离）；
-   - 「在 Paseo 编辑器打开」：显示笔记文件相对路径（`data/notes/<id>.md`，本工作区内），在「文件」面板打开该文件、Markdown 面板切 Source 视图即 Paseo 编辑器；
+   - 笔记列表（按更新时间）→ 详情 Markdown 预览（宿主 Markdown 组件；frontmatter / auto 区块标记已剥离）；
+   - 选中笔记经 `useTabState` 持久化，关 tab / 重启应用后恢复；
+   - 「在 Paseo 编辑器打开」：渲染工作区文件链接（`data/notes/<id>.md`），点击由宿主在文件标签打开——Markdown 面板切 Source 视图即 Paseo 编辑器，Ctrl/Cmd+S 保存；
    - 「在 Web 打开」：Electron 宿主开工作区浏览器标签，其它平台开系统浏览器。
 
 ## 开发
@@ -42,5 +43,6 @@ paseo plugin ls / paseo plugin logs paseo-kb
 
 ## 依赖
 
+- Paseo 0.13+：workspace 面板统一 props（`tab`/`useTabState`）、宿主 `Markdown`（工作区文件链接行为）、`useToast`、宿主 `TextInput`
 - KB 侧：`app/mcp.py`（MCP server）、`app/kbstat.py`（状态 CLI）、`app/kbui.py`（面板数据/动作 CLI）、`app/workers/`（detached 任务）
 - 主机：`uv`（daemon PATH 内）、`tailscale`（附件 URL，缺失时回退 127.0.0.1）

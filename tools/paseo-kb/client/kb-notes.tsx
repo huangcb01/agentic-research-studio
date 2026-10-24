@@ -1,18 +1,16 @@
-/** 知识库笔记面板：列表 → 详情（Markdown 预览）→ Paseo 编辑器 / Web 编辑。 */
+/** 知识库笔记面板：列表 → 详情（宿主 Markdown 预览）→ Paseo 编辑器 / Web 编辑。 */
 import { useQuery } from "@tanstack/react-query";
 import {
   openExternalUrl,
   useRpc,
+  useTabState,
   useWorkspace,
-  type PluginSurfaceProps,
   type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
-import { useEffect, useState } from "react";
+import { Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { Pressable, ScrollView, Text, View } from "react-native";
+import { z } from "zod";
 import { kbNote, kbNotes } from "../shared/kb";
-import { Markdown } from "./markdown";
-
-type Theme = PluginSurfaceProps["theme"];
 
 interface NoteRow {
   id: string;
@@ -23,9 +21,13 @@ interface NoteRow {
   source_ids?: string[];
 }
 
-export function KbNotesPanel({ theme, layout, navigation, workspaceId }: PluginWorkspacePanelProps) {
+// tab 持久状态：选中的笔记跨 tab 恢复 / 应用重启保留
+const tabSchema = z.object({ sel: z.string().nullable().default(null) });
+
+export function KbNotesPanel({ theme, layout, navigation, workspaceId, tab }: PluginWorkspacePanelProps) {
   const notesRpc = useRpc(kbNotes);
   const noteRpc = useRpc(kbNote);
+  const toast = useToast();
   const repo = useWorkspace(workspaceId, (w) => (w ? w.projectRootPath : null));
 
   const q = useQuery({
@@ -36,9 +38,8 @@ export function KbNotesPanel({ theme, layout, navigation, workspaceId }: PluginW
     staleTime: 30_000,
   });
 
-  const [sel, setSel] = useState<string | null>(null);
-  const [showPath, setShowPath] = useState(false);
-  useEffect(() => setShowPath(false), [sel]);
+  const [tabState, setTabState] = useTabState(tab, tabSchema, { sel: null });
+  const sel = tabState.sel;
 
   const d = useQuery({
     queryKey: ["kb-note", repo, sel],
@@ -54,12 +55,14 @@ export function KbNotesPanel({ theme, layout, navigation, workspaceId }: PluginW
   // ---------- 详情 ----------
   if (sel && d.data) {
     const n = d.data as { note_id: string; title: string; relpath: string; md: string; web_url: string };
+    // 工作区文件链接：点击由宿主在文件标签打开（Markdown 面板 Source 视图 = Paseo 编辑器）
+    const editorLink = `**[在 Paseo 编辑器打开 ${n.relpath}](${n.relpath})**`;
     return (
       <ScrollView style={{ flex: 1, padding: pad, backgroundColor: c.surface0 }}>
         <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 8, gap: 8 }}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => setSel(null)}
+            onPress={() => setTabState({ sel: null })}
             style={{ backgroundColor: c.surface2, borderRadius: 6, paddingVertical: 4, paddingHorizontal: 8 }}
           >
             <Text style={{ color: c.foreground, fontSize: 12 }}>← 笔记</Text>
@@ -68,16 +71,7 @@ export function KbNotesPanel({ theme, layout, navigation, workspaceId }: PluginW
             {n.title}
           </Text>
         </View>
-        <View style={{ flexDirection: "row", gap: 6, marginBottom: 10 }}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setShowPath((v) => !v)}
-            style={{ backgroundColor: c.accent, borderRadius: 6, paddingVertical: 5, paddingHorizontal: 10 }}
-          >
-            <Text style={{ color: c.accentForeground, fontSize: 12, fontWeight: "600" }}>
-              在 Paseo 编辑器打开
-            </Text>
-          </Pressable>
+        <View style={{ flexDirection: "row", gap: 6, marginBottom: 10, alignItems: "center", flexWrap: "wrap" }}>
           <Pressable
             accessibilityRole="button"
             onPress={() => {
@@ -89,36 +83,36 @@ export function KbNotesPanel({ theme, layout, navigation, workspaceId }: PluginW
           >
             <Text style={{ color: c.foreground, fontSize: 12 }}>在 Web 打开</Text>
           </Pressable>
-        </View>
-        {showPath && (
-          <View
-            style={{
-              backgroundColor: c.surface1,
-              borderRadius: 8,
-              padding: 10,
-              marginBottom: 10,
-              borderWidth: 1,
-              borderColor: c.border,
-            }}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void d.refetch()}
+            style={{ backgroundColor: c.surface2, borderRadius: 6, paddingVertical: 5, paddingHorizontal: 10 }}
           >
-            <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "600" }}>笔记文件</Text>
-            <Text selectable style={{ color: c.accent, fontSize: 12, marginTop: 4 }}>
-              {n.relpath}
-            </Text>
-            <Text style={{ color: c.foregroundMuted, fontSize: 11, marginTop: 4, lineHeight: 16 }}>
-              在本工作区的「文件」面板打开该 .md 文件即可编辑：Markdown 面板切到 Source 视图就是 Paseo
-              编辑器，Ctrl/Cmd+S 保存。保存后回到这里点「刷新」查看最新内容。
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => void d.refetch()}
-              style={{ marginTop: 8, alignSelf: "flex-start", backgroundColor: c.surface2, borderRadius: 6, paddingVertical: 4, paddingHorizontal: 10 }}
-            >
-              <Text style={{ color: c.foreground, fontSize: 12 }}>刷新内容</Text>
-            </Pressable>
-          </View>
-        )}
-        <Markdown source={n.md} theme={theme} size={layout.compact ? 12.5 : 13.5} />
+            <Text style={{ color: c.foreground, fontSize: 12 }}>刷新内容</Text>
+          </Pressable>
+        </View>
+
+        <View
+          style={{
+            backgroundColor: c.surface1,
+            borderRadius: 8,
+            padding: 10,
+            marginBottom: 10,
+            borderWidth: 1,
+            borderColor: c.border,
+          }}
+        >
+          <Markdown>{editorLink}</Markdown>
+          <Text style={{ color: c.foregroundMuted, fontSize: 11, marginTop: 4, lineHeight: 16 }}>
+            点击上面的文件链接即在本应用打开该笔记文件：Markdown 面板切到 Source 视图就是 Paseo
+            编辑器，Ctrl/Cmd+S 保存。保存后回这里点「刷新内容」。
+          </Text>
+          <Text selectable style={{ color: c.foregroundMuted, fontSize: 11, marginTop: 4 }}>
+            {n.relpath}
+          </Text>
+        </View>
+
+        <Markdown>{n.md}</Markdown>
       </ScrollView>
     );
   }
@@ -169,7 +163,7 @@ export function KbNotesPanel({ theme, layout, navigation, workspaceId }: PluginW
         <Pressable
           key={n.id}
           accessibilityRole="button"
-          onPress={() => setSel(n.id)}
+          onPress={() => setTabState({ sel: n.id })}
           style={({ pressed }) => ({
             backgroundColor: pressed ? c.surface2 : c.surface1,
             borderRadius: 8,

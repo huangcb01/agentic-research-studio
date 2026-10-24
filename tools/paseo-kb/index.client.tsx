@@ -10,7 +10,6 @@ export default function contribute(client: PluginClientContext) {
     id: "kb-dashboard",
     title: "知识库",
     icon: "BookOpen",
-    context: "workspace",
     Component: KbPanel,
   });
   // 雷达：推荐 + TL;DR + 问答/入库/忽略 + 多轮追问
@@ -18,7 +17,6 @@ export default function contribute(client: PluginClientContext) {
     id: "kb-radar",
     title: "KB 雷达",
     icon: "Radar",
-    context: "workspace",
     Component: KbRadarPanel,
   });
   // 笔记：列表 + Markdown 预览 + Paseo 编辑器 / Web 编辑入口
@@ -26,7 +24,6 @@ export default function contribute(client: PluginClientContext) {
     id: "kb-notes",
     title: "KB 笔记",
     icon: "StickyNote",
-    context: "workspace",
     Component: KbNotesPanel,
   });
   // 附件源：composer 里可搜索并附加 KB 笔记 / 来源文本快照
