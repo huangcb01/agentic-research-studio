@@ -75,8 +75,15 @@ export function KbNotesPanel({
             accessibilityRole="button"
             onPress={() => {
               const ob = navigation?.openBrowser;
-              if (ob) ob({ url: n.web_url, workspaceId });
-              else void openExternalUrl(n.web_url);
+              if (ob) {
+                try {
+                  ob({ url: n.web_url, workspaceId });
+                  return;
+                } catch {
+                  // workspace 不可用等 → 回退系统浏览器
+                }
+              }
+              void openExternalUrl(n.web_url);
             }}
             style={{ backgroundColor: c.surface2, borderRadius: 6, paddingVertical: 5, paddingHorizontal: 10 }}
           >

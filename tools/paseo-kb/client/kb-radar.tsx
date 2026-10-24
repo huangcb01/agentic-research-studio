@@ -6,7 +6,7 @@ import {
   useWorkspace,
   type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
-import { ExternalLink, Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { kbFeedback, kbIngest, kbJobs, kbQa, kbRadar } from "../shared/kb";
@@ -50,6 +50,8 @@ function RadarItem({
   busy,
   onIngest,
   onFeedback,
+  navigation,
+  workspaceId,
 }: {
   item: RadarItem;
   theme: PluginWorkspacePanelProps["theme"];
@@ -58,7 +60,23 @@ function RadarItem({
   busy: boolean;
   onIngest(arxivId: string): void;
   onFeedback(status: string): void;
+  navigation?: PluginWorkspacePanelProps["navigation"];
+  workspaceId: string;
 }) {
+  // 外部链接优先开 Paseo 内嵌浏览器（工作区浏览器标签，Electron 宿主），
+  // 不可用（手机/Web 宿主）或失败时回退系统浏览器。
+  function openUrl(url: string) {
+    const ob = navigation?.openBrowser;
+    if (ob) {
+      try {
+        ob({ url, workspaceId });
+        return;
+      } catch {
+        // workspace 不可用等 → 回退
+      }
+    }
+    void openExternalUrl(url);
+  }
   const qaRpc = useRpc(kbQa);
   const toast = useToast();
   const [expanded, setExpanded] = useState(false);
@@ -127,9 +145,11 @@ function RadarItem({
         </Text>
         <View style={{ flex: 1 }}>
           {item.url ? (
-            <ExternalLink href={item.url}>
-              <Text style={{ color: c.foreground, fontSize: 15 }}>{item.title || "(无标题)"}</Text>
-            </ExternalLink>
+            <Pressable accessibilityRole="button" onPress={() => openUrl(item.url as string)}>
+              <Text style={{ color: c.accent, fontSize: 15, textDecorationLine: "underline" }}>
+                {item.title || "(无标题)"}
+              </Text>
+            </Pressable>
           ) : (
             <Text style={{ color: c.foreground, fontSize: 15 }}>{item.title || "(无标题)"}</Text>
           )}
@@ -182,10 +202,10 @@ function RadarItem({
         {item.pdf_url && (
           <Pressable
             accessibilityRole="button"
-            onPress={() => void openExternalUrl(item.pdf_url as string)}
+            onPress={() => openUrl(item.pdf_url as string)}
             style={{ marginLeft: "auto", paddingVertical: 4, paddingHorizontal: 4 }}
           >
-            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>PDF ↗</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>PDF</Text>
           </Pressable>
         )}
       </View>
@@ -256,7 +276,7 @@ function RadarItem({
 
 // ---------------- 面板 ----------------
 
-export function KbRadarPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProps) {
+export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginWorkspacePanelProps) {
   const radarRpc = useRpc(kbRadar);
   const ingestRpc = useRpc(kbIngest);
   const jobsRpc = useRpc(kbJobs);
@@ -374,6 +394,8 @@ export function KbRadarPanel({ theme, layout, workspaceId }: PluginWorkspacePane
           repo={repo as string}
           compact={layout.compact}
           busy={!!ingesting[it.id]}
+          navigation={navigation}
+          workspaceId={workspaceId}
           onIngest={(aid) => void doIngest(it.id, aid)}
           onFeedback={(status) => {
             if (!repo) return;
