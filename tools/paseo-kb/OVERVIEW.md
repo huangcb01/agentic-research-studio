@@ -19,8 +19,9 @@
    - **总览 section**：数据源 `python -m app.kbstat`（不依赖 uvicorn 运行）：服务探活 / 来源·笔记·片段·分类计数 / 同步冲突 / 最新雷达 Top5 / 最近任务 / 最近事件；30s 自动刷新 + 手动刷新；
    - **雷达 section**：
      - 最新雷达推荐：评分 / 标题 / 作者 / TL;DR / 推荐理由，60s 自动刷新；
-     - 每条三个动作，状态与 Web 一致：
+     - 每条动作，状态与 Web 一致：
        - 「问答」展开多轮追问框（服务端持久会话，入库后回答自动引用该论文全文片段；消息用宿主 Markdown 组件渲染）；
+       - 「问 agent ↗」带论文上下文（标题/摘要/入库状态 + 面板内已有问答）创建一个临时 Paseo agent（`opencode/newapi/qwen3.8-27b`，build 模式，auto_accept，label `kb:paper-qa`），并直接打开其会话——深读对话在 agent 自己的 UI 里进行（原生多轮、工具调用透明、可全文检索核验；cwd=KB 仓库故自动注入 kb_* MCP），面板不做桥接；
        - 「入库」= Web 的 `POST /api/sources/arxiv`（failed 来源自动转重试；已入库/入库中按钮禁用），任务每 4s 轮询，完成后自动刷新状态；
        - 「忽略」= 推荐反馈（已忽略按钮禁用）。
      - 写门控：入库动作要求 KB `.env` 的 `KB_MCP_WRITABLE=1` + `KB_MCP_TOKEN`，否则提示关闭；

@@ -1,7 +1,8 @@
-/** 知识库雷达面板：最新推荐 + TL;DR + 问答/入库/忽略 + 论文多轮追问。 */
+/** 知识库雷达面板：最新推荐 + TL;DR + 问答/问 agent/入库/忽略 + 论文多轮追问。 */
 import { useQuery } from "@tanstack/react-query";
 import {
   openExternalUrl,
+  usePaseo,
   useRpc,
   useWorkspace,
   type PluginWorkspacePanelProps,
@@ -22,6 +23,8 @@ interface RadarItem {
   status?: string;
   ingested?: string;
   external_id?: string;
+  source_id?: string;
+  abstract?: string;
   tldr?: string;
   why_you?: string;
 }
@@ -38,6 +41,42 @@ function extractArxivId(it: RadarItem): string {
     if (m) return m[1];
   }
   return "";
+}
+
+// ---------------- 问 agent：临时深读会话（Paseo agent） ----------------
+// 「问 agent ↗」：带论文上下文创建一个临时 agent，对话直接在其会话 UI 里进行
+// （原生多轮、工具调用透明、可读全文 185 段，面板不做桥接）。
+// cwd = KB 仓库 → 插件 agent.create 钩子自动注入 kb_* MCP（写门控由 KB .env 决定）；
+// provider/mode 配置与 KB 定时任务保持一致。
+const AGENT_PROVIDER = "opencode/newapi/qwen3.8-27b";
+
+function buildAgentPrompt(it: RadarItem, history: QaMsg[]): string {
+  const sid = it.source_id ?? "";
+  const lines = [
+    "你是论文深读问答助手。用户正在「知识库雷达」评估下面这篇论文是否值得入库细读，现在开这个会话向你深度追问（多轮对话，「它的方法」「这个模型」等指代本文）。",
+    "",
+    "## 论文信息",
+    `TITLE: ${it.title ?? ""}`,
+    `AUTHORS: ${it.authors ?? ""}`,
+    `ARXIV_ID: ${extractArxivId(it)}`,
+    `INGESTED: ${sid ? `已入库（source_id=${sid}），全文已切段入库` : "未入库（只有标题与摘要）"}`,
+    `ABSTRACT: ${(it.abstract ?? "").slice(0, 1200)}`,
+    "",
+    "## 依据规则",
+    sid
+      ? `- 工作目录是知识库仓库。全文切段存于 segments 表（按 source_id 查，seq 为段号，0 起）；结构化笔记在 data/notes/（带逐段锚点）。检索用 MCP 工具 kb_search / kb_read_segment / kb_read_note，或直接 uv run python 查库（from app.core import db; db.init_db()）。回答引用段号（如 #12）与关键原句。`
+      : `- 只能依据上面的标题与摘要；可补充通用背景知识但必须标注「（背景知识）」；依据不足就明说，禁止编造论文内容。`,
+    "中文回答，简洁直接，先给结论再给依据。",
+  ];
+  if (history.length) {
+    lines.push("", "## 面板内已有的问答（与之保持连贯）");
+    for (const m of history.slice(-6)) lines.push(`${m.role === "user" ? "用户" : "助手"}: ${m.content}`);
+  }
+  lines.push(
+    "",
+    "现在开始：用 2-3 句给出这篇论文的深读导览（方法一句话 + 最值得追问的一个问题），然后等用户追问。",
+  );
+  return lines.join("\n");
 }
 
 // ---------------- 单条推荐（含问答框） ----------------
@@ -79,11 +118,13 @@ function RadarItem({
   }
   const qaRpc = useRpc(kbQa);
   const toast = useToast();
+  const paseo = usePaseo();
   const [expanded, setExpanded] = useState(false);
   const [msgs, setMsgs] = useState<QaMsg[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [askText, setAskText] = useState("");
   const [thinking, setThinking] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
 
   const c = theme.colors;
   const done = item.ingested === "ready";
@@ -128,6 +169,40 @@ function RadarItem({
     setThinking(false);
   }
 
+  // 「问 agent ↗」：创建临时深读 agent 并打开其会话；后续对话全部在 agent UI 内进行。
+  async function askAgent() {
+    if (agentBusy) return;
+    setAgentBusy(true);
+    try {
+      // 面板内已有问答历史带上，保证两个入口之间上下文连贯
+      let hist = msgs;
+      if (!loaded) {
+        try {
+          hist = ((await qaRpc({ repo, recId: item.id })).messages ?? []) as QaMsg[];
+        } catch {
+          hist = [];
+        }
+      }
+      const handle = await paseo.agents.create({
+        config: {
+          provider: AGENT_PROVIDER,
+          modeId: "build",
+          thinkingOptionId: "xhigh",
+          featureValues: { auto_accept: true },
+        },
+        cwd: repo,
+        title: `论文问答 · ${(item.title ?? "无标题").slice(0, 40)}`,
+        labels: { kb: "paper-qa" },
+        prompt: buildAgentPrompt(item, hist),
+      });
+      navigation?.openAgent?.({ agentId: handle.id });
+      toast.show("深读 agent 已启动，导览将出现在该会话中", { variant: "success" });
+    } catch (e) {
+      toast.error(`创建 agent 失败：${(e as Error).message}`);
+    }
+    setAgentBusy(false);
+  }
+
   return (
     <View
       style={{
@@ -168,9 +243,17 @@ function RadarItem({
           为什么推给你：{item.why_you}
         </Text>
       )}
-      <View style={{ flexDirection: "row", gap: 6, marginTop: 8, alignItems: "center" }}>
+      <View style={{ flexDirection: "row", gap: 6, marginTop: 8, alignItems: "center", flexWrap: "wrap" }}>
         <Pressable accessibilityRole="button" onPress={() => void toggleAsk()} style={btn(false)}>
           <Text style={btnText(c.foreground)}>{expanded ? "收起问答" : "问答"}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={agentBusy}
+          onPress={() => void askAgent()}
+          style={btn(agentBusy)}
+        >
+          <Text style={btnText(c.foreground)}>{agentBusy ? "启动中…" : "问 agent ↗"}</Text>
         </Pressable>
         {done ? (
           <Pressable disabled style={btn(true)}>
