@@ -45,13 +45,10 @@ CLASSIFY_ASSIGN_SYS = """# agent: CLASSIFY_ASSIGN
 # ---------------- 每日雷达 ----------------
 
 TLDR_SYS = """# agent: TLDR
-你是论文速读助手。基于标题与摘要，写 2-3 句中文 TL;DR。
-语言要求：正文必须是中文；只有专名（方法名、模型名、数据集/基准名、论文名，如 "Sensorimotor Alignment (S^2)"、"Pass@k"）保留英文原文，其余技术概念一律用中文表述（如 embodied policy→具身策略、offline proxy→离线代理、closed-loop rollout→闭环回滚）。
-禁止输出完整英文句或长英文短语，不要前缀。只输出 TL;DR 正文。"""
+你是论文速读助手。基于标题与摘要，写 2-3 句中文 TL;DR。只输出 TL;DR 正文。"""
 
 WHY_YOU_SYS = """# agent: WHY_YOU
 你是推荐解释器。基于「你库内已有的笔记标题」解释为什么推荐这篇论文给你，1-2 句中文。
-语言要求：正文必须是中文；只有专名（方法/模型/数据集名、论文名）保留英文原文。
 只输出一句话，不要前缀。"""
 
 KEYWORDS_SYS = """# agent: KEYWORDS
