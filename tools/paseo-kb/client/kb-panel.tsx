@@ -72,7 +72,7 @@ export function KbPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProp
     staleTime: 10_000,
   });
 
-  const pad = layout.compact ? 12 : 20;
+  const pad = layout.compact ? 10 : 12;
   const fg = theme.colors.foreground;
   const muted = theme.colors.foregroundMuted;
   const surface1 = theme.colors.surface1;

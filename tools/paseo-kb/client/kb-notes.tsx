@@ -3,13 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import {
   openExternalUrl,
   useRpc,
-  useTabState,
   useWorkspace,
   type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
 import { Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { z } from "zod";
 import { kbNote, kbNotes } from "../shared/kb";
 
 interface NoteRow {
@@ -21,10 +19,14 @@ interface NoteRow {
   source_ids?: string[];
 }
 
-// tab 持久状态：选中的笔记跨 tab 恢复 / 应用重启保留
-const tabSchema = z.object({ sel: z.string().nullable().default(null) });
-
-export function KbNotesPanel({ theme, layout, navigation, workspaceId, tab }: PluginWorkspacePanelProps) {
+export function KbNotesPanel({
+  theme,
+  layout,
+  navigation,
+  workspaceId,
+  sel,
+  onSelect,
+}: PluginWorkspacePanelProps & { sel: string | null; onSelect: (sel: string | null) => void }) {
   const notesRpc = useRpc(kbNotes);
   const noteRpc = useRpc(kbNote);
   const toast = useToast();
@@ -38,9 +40,6 @@ export function KbNotesPanel({ theme, layout, navigation, workspaceId, tab }: Pl
     staleTime: 30_000,
   });
 
-  const [tabState, setTabState] = useTabState(tab, tabSchema, { sel: null });
-  const sel = tabState.sel;
-
   const d = useQuery({
     queryKey: ["kb-note", repo, sel],
     queryFn: () => noteRpc({ repo: repo as string, noteId: sel as string }),
@@ -48,7 +47,7 @@ export function KbNotesPanel({ theme, layout, navigation, workspaceId, tab }: Pl
     staleTime: 0,
   });
 
-  const pad = layout.compact ? 12 : 20;
+  const pad = layout.compact ? 10 : 12;
   const c = theme.colors;
   const notes = (q.data as { notes?: NoteRow[] } | undefined)?.notes ?? [];
 
@@ -62,7 +61,7 @@ export function KbNotesPanel({ theme, layout, navigation, workspaceId, tab }: Pl
         <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 8, gap: 8 }}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => setTabState({ sel: null })}
+            onPress={() => onSelect(null)}
             style={{ backgroundColor: c.surface2, borderRadius: 6, paddingVertical: 4, paddingHorizontal: 8 }}
           >
             <Text style={{ color: c.foreground, fontSize: 12 }}>← 笔记</Text>
@@ -163,7 +162,7 @@ export function KbNotesPanel({ theme, layout, navigation, workspaceId, tab }: Pl
         <Pressable
           key={n.id}
           accessibilityRole="button"
-          onPress={() => setTabState({ sel: n.id })}
+          onPress={() => onSelect(n.id)}
           style={({ pressed }) => ({
             backgroundColor: pressed ? c.surface2 : c.surface1,
             borderRadius: 8,

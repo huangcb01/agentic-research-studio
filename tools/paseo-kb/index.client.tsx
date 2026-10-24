@@ -1,37 +1,22 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { KbNotesPanel } from "./client/kb-notes";
-import { KbPanel } from "./client/kb-panel";
-import { KbRadarPanel } from "./client/kb-radar";
+import { KbExplorerPanel } from "./client/kb-explorer";
 import { kbAttach } from "./shared/kb";
 
 export default function contribute(client: PluginClientContext) {
-  // 工作区仪表盘面板：知识库状态（服务/统计/雷达/任务/事件）
+  // 知识库统一面板：只挂在右侧边栏（Explorer），内部切换 雷达/笔记/总览。
+  // 不再占用「新建标签页」入口；已打开的旧 tab（kb-radar/kb-notes/kb-dashboard）
+  // 重载后会显示 unavailable，关闭即可。
   const panel = client.addWorkspacePanel({
-    id: "kb-dashboard",
+    id: "kb-panel",
     title: "知识库",
     icon: "BookOpen",
-    Component: KbPanel,
-  });
-  // 雷达：推荐 + TL;DR + 问答/入库/忽略 + 多轮追问
-  const radar = client.addWorkspacePanel({
-    id: "kb-radar",
-    title: "KB 雷达",
-    icon: "Radar",
-    Component: KbRadarPanel,
-  });
-  // 笔记：列表 + Markdown 预览 + Paseo 编辑器 / Web 编辑入口
-  const notes = client.addWorkspacePanel({
-    id: "kb-notes",
-    title: "KB 笔记",
-    icon: "StickyNote",
-    Component: KbNotesPanel,
+    locations: ["explorer"],
+    Component: KbExplorerPanel,
   });
   // 附件源：composer 里可搜索并附加 KB 笔记 / 来源文本快照
   const attach = client.addAttachmentSource(kbAttach);
   return () => {
     panel();
-    radar();
-    notes();
     attach();
   };
 }

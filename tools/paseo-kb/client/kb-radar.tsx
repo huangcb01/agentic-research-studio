@@ -305,7 +305,7 @@ export function KbRadarPanel({ theme, layout, workspaceId }: PluginWorkspacePane
     return () => clearInterval(t);
   }, [ingesting, repo]);
 
-  const pad = layout.compact ? 12 : 20;
+  const pad = layout.compact ? 10 : 12;
   const c = theme.colors;
   const items = (q.data as { items?: RadarItem[] } | undefined)?.items ?? [];
   const runTs = (q.data as { run?: { ts?: string } } | undefined)?.run?.ts ?? "";
