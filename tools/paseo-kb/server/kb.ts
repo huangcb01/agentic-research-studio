@@ -177,27 +177,26 @@ async function discoverRepo(context: PluginHandlerContext): Promise<string | nul
 
 let cachedHost = "";
 
-/** Web 服务可达地址（Tailscale IP 优先，供附件 URL 点击跳转）。 */
-function webBase(): string {
-  if (cachedHost) return `http://${cachedHost}:8000`;
-  try {
-    const ip = execFileSync("tailscale", ["ip", "-4"], { timeout: 3_000 }).toString().trim();
-    if (ip) {
-      cachedHost = ip;
-      return `http://${ip}:8000`;
+/** Web 服务可达地址（Tailscale IP 优先，供附件 URL 点击跳转）；端口取 .env 的 KB_PORT。 */
+function webBase(root: string): string {
+  const port = readKbEnv(root).port ?? 8000;
+  if (!cachedHost) {
+    try {
+      const ip = execFileSync("tailscale", ["ip", "-4"], { timeout: 3_000 }).toString().trim();
+      if (ip) cachedHost = ip;
+    } catch {
+      // tailscale 不可用
     }
-  } catch {
-    // tailscale 不可用
+    if (!cachedHost) cachedHost = "127.0.0.1";
   }
-  cachedHost = "127.0.0.1";
-  return `http://127.0.0.1:8000`;
+  return `http://${cachedHost}:${port}`;
 }
 
 export async function search({ query }: RpcInput<typeof kbSearch>, context: PluginHandlerContext) {
   const repo = await discoverRepo(context);
   if (!repo) return { items: [] };
   if (!query.trim()) return { items: [] };
-  const base = webBase();
+  const base = webBase(repo);
   const [notesRes, sourcesRes] = await Promise.allSettled([
     runKbstat(repo, ["search", "--kind", "notes", "--q", query, "--k", "5"]),
     runKbstat(repo, ["search", "--kind", "sources", "--q", query, "--k", "5"]),
@@ -286,8 +285,23 @@ export async function ingest({ repo, arxivId }: RpcInput<typeof kbIngest>) {
 export async function notes({ repo }: RpcInput<typeof kbNotes>) {
   const root = requireKbRepo(repo);
   const res = await kbApi(root, "/api/notes?limit=200");
-  if (res) return res as z.input<typeof kbNotes.output>;
-  return (await runKb(root, ["notes"], 30_000)) as z.input<typeof kbNotes.output>;
+  const data = (res
+    ? (res as z.input<typeof kbNotes.output>)
+    : (await runKb(root, ["notes"], 30_000)) as z.input<typeof kbNotes.output>) as {
+    notes?: Array<Record<string, unknown>>;
+  };
+  // 层级展示：给目录内文件加可点击 URL（笔记本体在面板内打开，附件走系统浏览器）
+  const base = webBase(root);
+  for (const n of data.notes ?? []) {
+    const dir = String(n.md_path ?? "").split("/")[1] ?? "";
+    if (!dir) continue;
+    const files = n.files as Array<Record<string, unknown>> | undefined;
+    if (!Array.isArray(files)) continue;
+    for (const f of files) {
+      f.url = `${base}/api/notes/file?path=${encodeURIComponent(`${dir}/${String(f.name)}`)}`;
+    }
+  }
+  return data as z.input<typeof kbNotes.output>;
 }
 
 /** 把 Web get_note 的原始响应映射为面板形状（与 kbui note 同规则：剥 frontmatter + auto 区块标记）。 */
@@ -328,7 +342,7 @@ export async function note({ repo, noteId }: RpcInput<typeof kbNote>) {
         md: string;
       });
   const md = await renderCites(root, base.md);
-  return { ...base, md, web_url: `${webBase()}/#/notes/${encodeURIComponent(noteId)}` };
+  return { ...base, md, web_url: `${webBase(root)}/#/notes/${encodeURIComponent(noteId)}` };
 }
 
 // ---------------- 行内引用锚点 → 编号引文 ----------------
@@ -353,7 +367,7 @@ async function renderCites(root: string, md: string): Promise<string> {
   for (const { sid, seq } of seen) {
     out = out.split(`[[@src:${sid}#${seq}]]`).join(`[${num.get(`${sid}#${seq}`)}]`);
   }
-  const base = webBase();
+  const base = webBase(root);
   const titleOf = new Map<string, string>();
   for (const sid of [...new Set(seen.map((a) => a.sid))]) {
     const r = (await kbApi(root, `/api/sources/${encodeURIComponent(sid)}`)) as { title?: string } | null;

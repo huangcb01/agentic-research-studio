@@ -139,6 +139,29 @@ def read_note(note_id: str) -> str:
     return p.read_text(encoding="utf-8") if p.exists() else ""
 
 
+def note_files(note_id: str) -> list[dict]:
+    """笔记目录顶层文件列表（笔记本体 + 附件原件），层级化展示用。
+
+    kind=note 是笔记本体（md_path 指向的文件）；其余是附件。笔记本体缺失时
+    仍占一行（size=0），保证树形展示稳定。
+    """
+    p = note_path(note_id)
+    d = p.parent
+    files: list[dict] = []
+    if d.is_dir():
+        for f in sorted(d.iterdir()):
+            if not f.is_file() or f.name.startswith("."):
+                continue
+            try:
+                size = f.stat().st_size
+            except OSError:
+                size = 0
+            files.append({"name": f.name, "size": size, "kind": "note" if f == p else "attachment"})
+    if not any(x["kind"] == "note" for x in files):
+        files.insert(0, {"name": p.name, "size": 0, "kind": "note"})
+    return files
+
+
 def write_note(note_id: str, md: str) -> None:
     p = note_path(note_id)
     p.parent.mkdir(parents=True, exist_ok=True)

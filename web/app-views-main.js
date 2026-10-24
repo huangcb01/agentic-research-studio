@@ -381,6 +381,7 @@ async function viewNotes(qs) {
   const [d, srcs] = await Promise.all([api("/api/notes?limit=200"), api("/api/sources?limit=200")]);
   const preSrc = qs.get("src") || "";
   const srcOpts = (srcs.sources || []).map((s) => `<option value="${s.id}" ${s.id === preSrc ? "selected" : ""}>${esc((s.title || s.id).slice(0, 40))}</option>`).join("");
+  const fmtSize = (n) => (!n && n !== 0 ? "" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
   const html = `<div class="page">
   <div class="panel">
     <h3>新建笔记</h3>
@@ -394,12 +395,21 @@ async function viewNotes(qs) {
   <div class="panel" style="padding:6px 10px">
     <table class="tbl">
       <tr><th>标题</th><th style="width:70px">状态</th><th style="width:110px">更新时间</th><th style="width:90px"></th></tr>
-      ${(d.notes || []).map((n) => `<tr class="click" data-id="${n.id}">
+      ${(d.notes || []).map((n) => {
+        const files = n.files || [];
+        const dir = String(n.md_path || "").split("/")[1] || "";
+        return `<tr class="click" data-id="${n.id}">
         <td><a href="#/notes/${n.id}" style="color:var(--ink);font-weight:500" class="serif">${esc(n.title || n.id)}</a>
-          <div style="font-size:11px;color:var(--ink-3)">${(n.source_ids || []).length} 个来源</div></td>
+          <div style="font-size:11px;color:var(--ink-3)">${files.length ? `<a href="#" data-files="${n.id}" data-n="${files.length}">▸ ${files.length} 个文件</a> · ` : ""}${(n.source_ids || []).length} 个来源</div></td>
         <td>${esc(n.status)}</td><td>${fmtTs(n.updated_at)}</td>
         <td style="text-align:right"><a href="#/notes/${n.id}">编辑</a></td>
-      </tr>`).join("") || `<tr><td colspan="4"><div class="empty">还没有笔记。新建一条，或先入库一个来源。</div></td></tr>`}
+      </tr>
+      ${files.length ? `<tr class="files" data-for="${n.id}" hidden>
+        <td colspan="4" style="background:#f4f6ef;border-bottom:1px solid var(--line-2)">
+          ${files.map((f) => `<a href="/api/notes/file?path=${encodeURIComponent(dir + "/" + f.name)}" target="_blank" style="margin-right:14px;white-space:nowrap">${f.kind === "note" ? "📝 " : ""}${esc(f.name)} <span style="color:var(--ink-3)">${fmtSize(f.size)}</span></a>`).join("")}
+        </td>
+      </tr>` : ""}`;
+      }).join("") || `<tr><td colspan="4"><div class="empty">还没有笔记。新建一条，或先入库一个来源。</div></td></tr>`}
     </table>
   </div></div>`;
   $("#view").innerHTML = html;
@@ -412,6 +422,15 @@ async function viewNotes(qs) {
     } catch (e) { toast(e.message, true); }
   };
   $$("#view tr.click").forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest("a")) location.hash = "#/notes/" + tr.dataset.id; }));
+  $$("#view a[data-files]").forEach((a) =>
+    (a.onclick = (e) => {
+      e.preventDefault();
+      const row = $(`#view tr.files[data-for="${a.dataset.files}"]`);
+      if (!row) return;
+      row.hidden = !row.hidden;
+      a.textContent = `${row.hidden ? "▸" : "▾"} ${a.dataset.n} 个文件`;
+    }),
+  );
 }
 
 const noteState = { id: null, md: "" };

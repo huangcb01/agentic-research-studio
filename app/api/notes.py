@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 
 from app.core import db, util
 from app.notes import anchors, generator, sections, service, versions
@@ -27,10 +28,33 @@ def list_notes(q: str = "", limit: int = 200):
         conds.append("title LIKE ?")
         args.append(f"%{q}%")
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
-    rows = db.q(f"SELECT id, title, status, created_at, updated_at, source_ids FROM notes{where} ORDER BY updated_at DESC LIMIT ?", (*args, limit))
+    rows = db.q(f"SELECT id, title, status, created_at, updated_at, source_ids, md_path FROM notes{where} ORDER BY updated_at DESC LIMIT ?", (*args, limit))
     for r in rows:
         r["source_ids"] = util.jloads(r["source_ids"], [])
+        r["files"] = service.note_files(r["id"])
     return {"notes": rows}
+
+
+@router.get("/file")
+def note_file(path: str = ""):
+    """按 notes/ 下相对路径取笔记目录里的文件（层级展示 / 附件打开）。
+
+    防穿越：resolve 后必须落在 notes 目录内；.git 内容不对外。
+    """
+    from app.core import paths
+
+    rel = (path or "").lstrip("/")
+    if not rel or ".." in rel.split("/") or rel.startswith(".git"):
+        raise HTTPException(400, "invalid path")
+    nd = paths.notes_dir().resolve()
+    p = (nd / rel).resolve()
+    if p == nd or nd not in p.parents or not p.is_file() or ".git" in p.parts:
+        raise HTTPException(404, "not found")
+    if p.suffix.lower() == ".pdf":
+        return FileResponse(p, media_type="application/pdf")
+    if p.suffix.lower() in (".md", ".markdown", ".txt"):
+        return FileResponse(p, media_type="text/plain; charset=utf-8")
+    return FileResponse(p, filename=p.name)
 
 
 @router.post("")

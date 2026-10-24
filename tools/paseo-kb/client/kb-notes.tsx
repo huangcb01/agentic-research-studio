@@ -1,4 +1,4 @@
-/** 知识库笔记面板：列表 → 详情（宿主 Markdown 预览）→ Paseo 编辑器 / Web 编辑。 */
+/** 知识库笔记面板：层级树（笔记 → 目录内文件）→ 详情（宿主 Markdown 预览）→ Paseo 编辑器 / Web 编辑。 */
 import { useQuery } from "@tanstack/react-query";
 import {
   openExternalUrl,
@@ -7,8 +7,16 @@ import {
   type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
 import { Markdown, useToast } from "@getpaseo/plugin/client/ui";
+import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { kbNote, kbNotes } from "../shared/kb";
+
+interface FileRow {
+  name: string;
+  size?: number;
+  kind?: string;
+  url?: string;
+}
 
 interface NoteRow {
   id: string;
@@ -17,6 +25,24 @@ interface NoteRow {
   created_at?: string;
   updated_at?: string;
   source_ids?: string[];
+  files?: FileRow[];
+}
+
+function fmtSize(n?: number): string {
+  if (n === undefined || n === null) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}
+
+function fileIcon(name: string): string {
+  const e = (name.toLowerCase().split(".").pop() ?? "");
+  if (e === "pdf") return "📕";
+  if (e === "md" || e === "markdown" || e === "txt") return "📄";
+  if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(e)) return "🖼️";
+  if (["pptx", "ppt", "docx", "doc"].includes(e)) return "📙";
+  if (["zip", "tar", "gz"].includes(e)) return "📦";
+  return "📎";
 }
 
 export function KbNotesPanel({
@@ -50,6 +76,24 @@ export function KbNotesPanel({
   const pad = layout.compact ? 10 : 12;
   const c = theme.colors;
   const notes = (q.data as { notes?: NoteRow[] } | undefined)?.notes ?? [];
+
+  // 层级树：默认全部展开；点箭头收起/展开，点标题进详情
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const toggle = (id: string) =>
+    setCollapsed((s) => {
+      const cur = s[id] ?? false;
+      const next = { ...s };
+      if (cur) delete next[id];
+      else next[id] = true;
+      return next;
+    });
+  const openFile = (n: NoteRow, f: FileRow) => {
+    if (f.kind === "note" || !f.url) {
+      onSelect(n.id);
+      return;
+    }
+    void openExternalUrl(f.url);
+  };
 
   // ---------- 详情 ----------
   if (sel && d.data) {
@@ -165,29 +209,87 @@ export function KbNotesPanel({
         </Text>
       )}
 
-      {notes.map((n) => (
-        <Pressable
-          key={n.id}
-          accessibilityRole="button"
-          onPress={() => onSelect(n.id)}
-          style={({ pressed }) => ({
-            backgroundColor: pressed ? c.surface2 : c.surface1,
-            borderRadius: 8,
-            padding: 10,
-            marginBottom: 6,
-            borderWidth: 1,
-            borderColor: c.border,
-          })}
-        >
-          <Text style={{ color: c.foreground, fontSize: 15, fontWeight: "600" }} numberOfLines={2}>
-            {n.title || n.id}
-          </Text>
-          <Text style={{ color: c.foregroundMuted, fontSize: 13, marginTop: 3 }}>
-            {n.updated_at ? `更新于 ${String(n.updated_at).slice(0, 16).replace("T", " ")} UTC` : ""}
-            {n.source_ids?.length ? ` · ${n.source_ids.length} 个来源` : ""}
-          </Text>
-        </Pressable>
-      ))}
+      {notes.map((n) => {
+        const files = n.files ?? [];
+        const isCollapsed = collapsed[n.id] ?? false;
+        return (
+          <View
+            key={n.id}
+            style={{
+              backgroundColor: c.surface1,
+              borderRadius: 8,
+              marginBottom: 6,
+              borderWidth: 1,
+              borderColor: c.border,
+              overflow: "hidden",
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", padding: 10, gap: 4 }}>
+              <Pressable
+                accessibilityRole="button"
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                onPress={() => toggle(n.id)}
+              >
+                <Text style={{ color: c.foregroundMuted, fontSize: 13, width: 16, textAlign: "center" }}>
+                  {isCollapsed ? "▸" : "▾"}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                style={{ flex: 1 }}
+                onPress={() => onSelect(n.id)}
+              >
+                <Text style={{ color: c.foreground, fontSize: 15, fontWeight: "600" }} numberOfLines={2}>
+                  {n.title || n.id}
+                </Text>
+                <Text style={{ color: c.foregroundMuted, fontSize: 13, marginTop: 3 }}>
+                  {n.updated_at ? `更新于 ${String(n.updated_at).slice(0, 16).replace("T", " ")} UTC` : ""}
+                  {n.source_ids?.length ? ` · ${n.source_ids.length} 个来源` : ""}
+                  {files.length ? ` · ${files.length} 个文件` : ""}
+                </Text>
+              </Pressable>
+            </View>
+            {!isCollapsed && files.length > 0 && (
+              <View
+                style={{
+                  borderTopWidth: 1,
+                  borderTopColor: c.border,
+                  backgroundColor: c.surface0,
+                  paddingVertical: 4,
+                }}
+              >
+                {files.map((f) => (
+                  <Pressable
+                    key={f.name}
+                    accessibilityRole="button"
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      paddingVertical: 4,
+                      paddingHorizontal: 10,
+                      paddingLeft: 34,
+                      gap: 6,
+                    }}
+                  >
+                    <Text style={{ fontSize: 13, width: 18 }}>{f.kind === "note" ? "📝" : fileIcon(f.name)}</Text>
+                    <Text
+                      style={{
+                        color: f.kind === "note" ? c.foreground : c.foregroundMuted,
+                        fontSize: 13,
+                        flex: 1,
+                      }}
+                      numberOfLines={1}
+                    >
+                      {f.name}
+                    </Text>
+                    <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{fmtSize(f.size)}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
+          </View>
+        );
+      })}
     </ScrollView>
   );
 }

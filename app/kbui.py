@@ -70,6 +70,7 @@ def cmd_ingest(arxiv_id: str) -> dict:
 def cmd_notes(q: str) -> dict:
     """列表 = 一条 SQL（与 Web list_notes 同查询）；不导入 app.api.notes 的重模块链。"""
     from app.core import util
+    from app.notes import service
 
     conds, args = [], []
     if q:
@@ -77,12 +78,13 @@ def cmd_notes(q: str) -> dict:
         args.append(f"%{q}%")
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
     rows = db.q(
-        f"SELECT id, title, status, created_at, updated_at, source_ids FROM notes{where} "
-        "ORDER BY updated_at DESC LIMIT 200",
+        f"SELECT id, title, status, created_at, updated_at, source_ids, md_path FROM notes{where} "
+        "ORDER BY updated_at DESC LIMIT ?",
         (*args, 200),
     )
     for r in rows:
         r["source_ids"] = util.jloads(r["source_ids"], [])
+        r["files"] = service.note_files(r["id"])
     return {"notes": rows}
 
 
