@@ -1,4 +1,4 @@
-"""兴趣画像：长/短窗口关键词 + 固定(pinned) + 黑名单(来自反馈)。"""
+"""兴趣画像：长/短窗口关键词（长窗含「记住」的推荐）+ 固定(pinned) + 黑名单(来自反馈)。"""
 
 from __future__ import annotations
 
@@ -26,8 +26,18 @@ def _top(texts: list[str], n: int) -> list[str]:
 
 
 def build_profile() -> dict:
-    all_titles = [r["title"] for r in db.q("SELECT title FROM notes")] + \
-                 [r["title"] for r in db.q("SELECT title FROM sources")]
+    source_titles = [r["title"] for r in db.q("SELECT title FROM sources")]
+    # 「记住」(noted) 的推荐也进入长窗关键词池——这是反馈闭环对打分的实际影响面。
+    # 已入库的同名来源只计一次，避免双重加权。
+    noted = [
+        r["title"]
+        for r in db.q(
+            "SELECT DISTINCT p.title FROM recommendations r JOIN papers p ON p.id = r.paper_id "
+            "WHERE r.status = 'noted' AND p.title != ''"
+        )
+        if r["title"] not in set(source_titles)
+    ]
+    all_titles = [r["title"] for r in db.q("SELECT title FROM notes")] + source_titles + noted
     recent = [r["title"] for r in db.q("SELECT title FROM notes WHERE updated_at >= datetime('now','-14 day')")]
     long_kw, short_kw = _top(all_titles, 40), _top(recent, 20)
     row = db.one("SELECT pinned, version FROM interest_profile WHERE id='long'")

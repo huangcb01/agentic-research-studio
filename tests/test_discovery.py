@@ -60,3 +60,45 @@ def test_profile_blacklist_from_feedback():
     from app.discovery import profile
 
     assert "quantum" in profile.get()["blacklist"]
+
+
+def test_profile_absorbs_noted_recommendations():
+    from app.discovery import profile
+
+    papers = [
+        {"external_id": "2401.33333", "title": "Gaussian Splatting Rendering", "authors": "A",
+         "abstract": "gaussian splatting for real-time rendering.", "url": "u", "pdf_url": "p",
+         "published": "2024-01-01", "venue": "arXiv"},
+    ]
+    digest.run(papers=papers)
+    rec = digest.latest()["items"][0]
+
+    # 未反馈前，该论文的关键词不进画像
+    assert "splatting" not in profile.get()["keywords"]
+
+    # 「记住」后进入长窗关键词（雷达打分会因此加权同类论文）
+    digest.feedback(rec["id"], "noted")
+    assert "splatting" in profile.get()["keywords"]
+
+
+def test_noted_title_deduped_against_sources():
+    """已入库来源与「记住」的推荐同名时，长窗权重只计一次（不双重加权）。"""
+    from app.core import util
+    from app.discovery import profile
+
+    db.x("INSERT INTO sources(id, type, title, status, created_at) VALUES (?,?,?,?,?)",
+         ("src_a", "paper", "Alpha Beta One", "ready", util.utcnow()))
+    db.x("INSERT INTO sources(id, type, title, status, created_at) VALUES (?,?,?,?,?)",
+         ("src_t", "paper", "Target Paper Alpha", "ready", util.utcnow()))
+    papers = [
+        {"external_id": "2401.44444", "title": "Target Paper Alpha", "authors": "A",
+         "abstract": "target paper alpha.", "url": "u", "pdf_url": "p",
+         "published": "2024-01-01", "venue": "arXiv"},
+    ]
+    digest.run(papers=papers)
+    rec = digest.latest()["items"][0]
+    digest.feedback(rec["id"], "noted")
+
+    kws = profile.get()["keywords"]
+    # 去重后 target 频次=1（与 beta/one 并列），若双重加权则 target=2 会排到它们前面
+    assert kws.index("one") < kws.index("target")
