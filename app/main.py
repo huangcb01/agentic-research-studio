@@ -69,8 +69,19 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class NoCacheStaticMiddleware(BaseHTTPMiddleware):
+    """本地 JS/CSS 每次强制重验证：改动立即生效，避免旧缓存让页面停在旧 UI。"""
+
+    async def dispatch(self, request, call_next):
+        resp = await call_next(request)
+        if request.url.path.endswith((".js", ".css")):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Agentic Knowledge Base", version=__version__, lifespan=lifespan)
+    app.add_middleware(NoCacheStaticMiddleware)
     app.add_middleware(AuthMiddleware)
 
     @app.get("/healthz")

@@ -1,6 +1,8 @@
-"""每日雷达：Atom 解析 + 打分/画像/反馈闭环（离线，注入论文）。"""
+"""每日雷达：Atom 解析 + 打分/画像/反馈闭环 + 论文多轮问答（离线，注入论文）。"""
 
 from __future__ import annotations
+
+import pytest
 
 from app.core import db
 from app.discovery import digest
@@ -102,3 +104,35 @@ def test_noted_title_deduped_against_sources():
     kws = profile.get()["keywords"]
     # 去重后 target 频次=1（与 beta/one 并列），若双重加权则 target=2 会排到它们前面
     assert kws.index("one") < kws.index("target")
+
+
+def test_ask_paper_multi_turn():
+    papers = [
+        {"external_id": "2401.55555", "title": "Curriculum Distillation Networks", "authors": "A",
+         "abstract": "We propose curriculum distillation for small models.", "url": "u", "pdf_url": "p",
+         "published": "2024-01-01", "venue": "arXiv"},
+    ]
+    digest.run(papers=papers)
+    rec = digest.latest()["items"][0]
+
+    r1 = digest.ask_paper(rec["id"], "这篇论文研究什么？")
+    assert r1["session_id"]
+    assert "mock 论文问答" in r1["answer"]
+    assert "Curriculum Distillation" in r1["answer"]
+
+    # 第二轮：同一会话线程，历史落库且参与上下文
+    r2 = digest.ask_paper(rec["id"], "它的方法是什么？")
+    assert r2["session_id"] == r1["session_id"]
+    assert "第2轮" in r2["answer"]
+
+    sess = digest.paper_qa_session(rec["id"])
+    assert sess["session_id"] == r1["session_id"]
+    assert [m["role"] for m in sess["messages"]] == ["user", "assistant", "user", "assistant"]
+
+    # 错误路径
+    with pytest.raises(ValueError):
+        digest.ask_paper("rec_nope", "hi")
+    with pytest.raises(ValueError):
+        digest.ask_paper(rec["id"], "   ")
+    with pytest.raises(ValueError):
+        digest.ask_paper(rec["id"], "hi", session_id="pqa_wrong")

@@ -6,7 +6,7 @@
 
 工具分三组：
 - 只读（恒开放）：kb_search / kb_list_sources / kb_read_note / kb_read_segment /
-                  kb_get_bibtex / kb_list_categories / kb_latest_digest
+                  kb_get_bibtex / kb_list_categories / kb_latest_digest / kb_paper_ask
 - 写 / 任务（门控）：需要 ① .env 设 KB_MCP_WRITABLE=1，② 客户端（如 Paseo 插件）在
   进程 env 注入与本配置一致的 KB_MCP_TOKEN。缺任一项时 tools/list 不暴露、tools/call 拒绝。
 
@@ -96,6 +96,19 @@ def _tool_latest_digest(args: dict):
     from app.discovery import digest
 
     return _text(digest.latest(limit=int(args.get("limit", 10))))
+
+
+def _tool_paper_ask(args: dict):
+    from app.discovery import digest
+
+    rec_id = (args.get("rec_id") or "").strip()
+    question = (args.get("question") or "").strip()
+    if not rec_id or not question:
+        return _text({"error": "rec_id and question required"})
+    try:
+        return _text(digest.ask_paper(rec_id, question, (args.get("session_id") or "").strip()))
+    except ValueError as e:
+        return _text({"error": str(e)})
 
 
 # ---------------- 写工具 ----------------
@@ -385,6 +398,7 @@ _READ_HANDLERS = {
     "kb_get_bibtex": _tool_get_bibtex,
     "kb_list_categories": _tool_list_categories,
     "kb_latest_digest": _tool_latest_digest,
+    "kb_paper_ask": _tool_paper_ask,
 }
 
 _READ_TOOLS = [
@@ -403,6 +417,12 @@ _READ_TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "kb_latest_digest", "description": "取最近一次每日雷达推荐。",
      "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 10}}}},
+    {"name": "kb_paper_ask", "description": "对某条雷达推荐论文做多轮追问（会话按推荐持久化；基于标题+摘要，已入库时自动含全文检索）。",
+     "inputSchema": {"type": "object", "properties": {
+         "rec_id": {"type": "string", "description": "推荐记录 id（kb_latest_digest 返回）"},
+         "question": {"type": "string"},
+         "session_id": {"type": "string", "description": "可选：上一次返回的 session_id，用于继续同一会话"}},
+         "required": ["rec_id", "question"]}},
 ]
 
 _WRITE_TOOLS = [

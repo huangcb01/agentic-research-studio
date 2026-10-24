@@ -159,6 +159,8 @@ class MockLLM:
             return LLMResult(content=_mock_tldr(user))
         if agent == "WHY_YOU":
             return LLMResult(content=_mock_why_you(user))
+        if agent == "PAPER_QA":
+            return LLMResult(content=_mock_paper_qa(messages, user))
         if agent == "MERGE":
             return LLMResult(content=_mock_merge(user))
         if agent == "RESEARCH_DECOMPOSE":
@@ -296,6 +298,15 @@ def _mock_why_you(user: str) -> str:
     m = re.search(r"NOTES:\s*(.+?)(?:\n|$)", user)
     notes = (m.group(1) if m else "库内笔记").split(",")[:3]
     return f"（mock）与你库内的 {len(notes)} 篇笔记相关：{', '.join(n.strip() for n in notes if n.strip())}。"
+
+
+def _mock_paper_qa(messages: list[dict], user: str) -> str:
+    # 首条 user 消息是论文信息块（含 TITLE:），最后一条 user 消息是当前问题
+    turn = max(1, sum(1 for m in messages if m.get("role") == "user") - 1)
+    ctx = next((m.get("content") or "" for m in messages if "TITLE:" in (m.get("content") or "")), "")
+    t = re.search(r"TITLE:\s*(.+)", ctx)
+    q = user.strip().splitlines()[-1][:50] if user.strip() else ""
+    return f"（mock 论文问答 · 第{turn}轮）关于「{t.group(1).strip()[:40] if t else '该论文'}」：{q}"
 
 
 def _mock_merge(user: str) -> str:

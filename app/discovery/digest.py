@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 
-from app.agents.prompts import TLDR_SYS, WHY_YOU_SYS
+from app.agents.prompts import PAPER_QA_SYS, TLDR_SYS, WHY_YOU_SYS
 from app.config import settings
 from app.core import db, llm, tasks, util
 from app.discovery import profile
@@ -142,3 +142,98 @@ def feedback(rec_id: str, status: str, terms: list[str] | None = None, note: str
     db.record_event("user", "digest-feedback", rec_id, {"status": status, "terms": terms or []})
     profile.build_profile()
     return {"ok": True}
+
+
+# ---------------- 论文多轮问答（雷达页原地追问，判断是否值得入库） ----------------
+
+_PAPER_QA_HISTORY_MAX = 10  # 只带最近 N 条历史进上下文，控制 token 与成本
+
+
+def _paper_context(rec_id: str, question: str) -> dict:
+    """取推荐对应论文的标题/摘要；若已入库，再按问题检索其全文片段。"""
+    row = db.one(
+        """SELECT p.title, p.authors, p.abstract, p.external_id, s.id AS source_id
+           FROM recommendations r
+           JOIN papers p ON p.id = r.paper_id
+           LEFT JOIN sources s ON s.external_id = p.external_id AND s.status = 'ready'
+           WHERE r.id = ?""", (rec_id,))
+    if not row:
+        raise ValueError("recommendation not found")
+    ctx = {"title": row["title"] or "", "authors": row["authors"] or "",
+           "abstract": row["abstract"] or "", "source_id": row.get("source_id") or ""}
+    if ctx["source_id"]:
+        try:
+            from app.qa import retrieval
+            hits = retrieval.search(f"{ctx['title']} {question}", k=6,
+                                    scope={"source_ids": [ctx["source_id"]]})
+            ctx["segments"] = [f"[{h.get('heading_path') or ''}] {h['text'][:400]}" for h in hits]
+        except Exception as e:
+            log.debug("paper QA full-text context degraded: %s", e)
+            ctx["segments"] = []
+    else:
+        ctx["segments"] = []
+    return ctx
+
+
+def _paper_qa_block(ctx: dict) -> str:
+    """论文信息块：作为多轮对话的首条 user 消息，每轮重建（入库后自动含全文）。"""
+    b = (f"TITLE: {ctx['title']}\nAUTHORS: {ctx['authors']}\n"
+         f"ABSTRACT: {ctx['abstract'][:1200]}")
+    if ctx["segments"]:
+        b += "\nFULL_TEXT_SEGMENTS（该论文已入库，以下为按问题检索到的正文片段）:\n" + "\n".join(ctx["segments"])
+    else:
+        b += "\n（该论文尚未入库，目前只有标题与摘要，正文细节请如实说明未知）"
+    return "论文信息：\n" + b
+
+
+def paper_qa_session(rec_id: str) -> dict:
+    """取某推荐对应的问答会话（含历史消息）；无会话时返回空。"""
+    row = db.one("SELECT id, title, created_at FROM paper_qa_sessions WHERE rec_id=?", (rec_id,))
+    if not row:
+        return {"session_id": "", "messages": []}
+    msgs = db.q("SELECT role, content, ts FROM paper_qa_messages WHERE session_id=? ORDER BY rowid", (row["id"],))
+    return {"session_id": row["id"], "title": row["title"], "created_at": row["created_at"], "messages": msgs}
+
+
+def ask_paper(rec_id: str, question: str, session_id: str = "") -> dict:
+    """雷达论文多轮追问：每条推荐一个持久会话，消息落库。
+
+    每轮上下文 = 论文信息块（标题+摘要，入库后自动追加全文片段）+ 最近历史 + 当前问题；
+    单次 LLM 调用，不做工具循环。
+    """
+    question = (question or "").strip()
+    if not question:
+        raise ValueError("question required")
+    ctx = _paper_context(rec_id, question)  # 顺带校验 rec 存在
+
+    sess = None
+    if session_id:
+        sess = db.one("SELECT * FROM paper_qa_sessions WHERE id=? AND rec_id=?", (session_id, rec_id))
+        if not sess:
+            raise ValueError("session not found")
+    else:
+        sess = db.one("SELECT * FROM paper_qa_sessions WHERE rec_id=? ORDER BY rowid DESC LIMIT 1", (rec_id,))
+    if sess is None:
+        sess = {"id": util.new_id("pqa_"), "rec_id": rec_id}
+        db.x("INSERT INTO paper_qa_sessions(id, rec_id, title, created_at, updated_at) VALUES (?,?,?,?,?)",
+             (sess["id"], rec_id, ctx["title"][:60], util.utcnow(), util.utcnow()))
+
+    hist = db.q("SELECT role, content FROM paper_qa_messages WHERE session_id=? ORDER BY rowid",
+                (sess["id"],))[-_PAPER_QA_HISTORY_MAX:]
+    messages = [
+        {"role": "system", "content": PAPER_QA_SYS},
+        {"role": "user", "content": _paper_qa_block(ctx)},
+    ]
+    messages.extend({"role": m["role"], "content": m["content"]} for m in hist)
+    messages.append({"role": "user", "content": question})
+
+    ans = (llm.get_strong().chat(messages, temperature=0.3).content or "").strip() or "（无回答）"
+
+    now = util.utcnow()
+    db.x("INSERT INTO paper_qa_messages(id, session_id, role, content, ts) VALUES (?,?,?,?,?)",
+         (util.new_id("pqa_m_"), sess["id"], "user", question, now))
+    db.x("INSERT INTO paper_qa_messages(id, session_id, role, content, ts) VALUES (?,?,?,?,?)",
+         (util.new_id("pqa_m_"), sess["id"], "assistant", ans, now))
+    db.x("UPDATE paper_qa_sessions SET updated_at=? WHERE id=?", (now, sess["id"]))
+    db.record_event("user", "digest-paper-ask", rec_id, {"session_id": sess["id"], "question": question[:120]})
+    return {"session_id": sess["id"], "answer": ans}

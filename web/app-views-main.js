@@ -47,11 +47,16 @@ async function viewRadar() {
       ${it.tldr ? `<div class="tldr">${esc(it.tldr)}</div>` : ""}
       ${it.why_you ? `<div class="why">为什么推给你：${esc(it.why_you)}</div>` : ""}
       <div class="fb-row">
-        <button class="btn mini" data-fb="read">已读</button>
-        <button class="btn mini" data-fb="noted">有用，记住</button>
-        <button class="btn mini" data-fb="ignored">忽略</button>
-        <button class="btn mini danger" data-fb="blacklisted">拉黑关键词</button>
-        <button class="btn mini" data-ingest>收入资料库</button>
+        <button class="btn mini" data-ask>问答</button>
+        <button class="btn mini" data-ingest>入库</button>
+        <button class="btn mini danger" data-fb="ignored">忽略</button>
+      </div>
+      <div class="ask-box" hidden>
+        <div class="ask-msgs"></div>
+        <div class="ask-in">
+          <input type="text" placeholder="追问这篇论文…（入库后也能答全文细节）">
+          <button class="btn mini primary" data-ask-send>发送</button>
+        </div>
       </div>
     </div>`;
   }
@@ -70,7 +75,7 @@ async function viewRadar() {
     const rec = b.closest("[data-rec]").dataset.rec;
     try {
       await api("/api/digest/feedback", { method: "POST", body: { rec_id: rec, status: b.dataset.fb } });
-      toast("已记录反馈，画像已更新");
+      toast("已标记忽略");
       route();
     } catch (e) { toast(e.message, true); }
   }));
@@ -83,8 +88,60 @@ async function viewRadar() {
       const r = await api("/api/sources/arxiv", { method: "POST", body: { arxiv_id: aid } });
       toast(r.duplicate_of ? `重复：已存在 ${r.duplicate_of}` : "已开始入库");
       if (r.job_id) watchJob(r.job_id);
-    } catch (e) { toast(e.message, true); b.disabled = false; b.textContent = "收入资料库"; }
+    } catch (e) { toast(e.message, true); b.disabled = false; b.textContent = "入库"; }
   }));
+  // 论文多轮问答：会话在服务端按推荐持久化，打开时恢复历史，入库后后续轮次自动可用全文
+  $$("#view [data-ask]").forEach((b) => {
+    const item = b.closest("[data-rec]");
+    const rec = item.dataset.rec;
+    const box = item.querySelector(".ask-box");
+    const msgs = box.querySelector(".ask-msgs");
+    const input = box.querySelector("input");
+    const sendBtn = box.querySelector("[data-ask-send]");
+
+    const mdLite = (t) => esc(t)
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+    const bubble = (role, text) => {
+      const d = document.createElement("div");
+      d.className = "ask-msg " + role;
+      d.innerHTML = role === "assistant" ? mdLite(text) : esc(text);
+      msgs.appendChild(d);
+      msgs.scrollTop = msgs.scrollHeight;
+      return d;
+    };
+    let opened = false, busy = false;
+
+    b.addEventListener("click", async () => {
+      box.hidden = !box.hidden;
+      if (box.hidden) return;
+      if (!opened) {
+        opened = true;
+        try {
+          const s = await api(`/api/digest/${rec}/ask`);
+          if (s.messages?.length) for (const m of s.messages) bubble(m.role, m.content);
+        } catch { /* 无历史则从空会话开始 */ }
+      }
+      input.focus();
+    });
+    const send = async () => {
+      const q = input.value.trim();
+      if (!q || busy) return;
+      busy = true; sendBtn.disabled = true; input.value = "";
+      bubble("user", q);
+      const pend = bubble("assistant", "思考中…");
+      try {
+        const r = await api(`/api/digest/${rec}/ask`, { method: "POST", body: { question: q } });
+        pend.textContent = r.answer || "（无回答）";
+      } catch (e) {
+        pend.textContent = "出错：" + e.message;
+      }
+      busy = false; sendBtn.disabled = false;
+      input.focus();
+    };
+    sendBtn.addEventListener("click", send);
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") send(); });
+  });
 
   (async () => {
     const h = await api("/api/digest/history?limit=30");

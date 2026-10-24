@@ -318,6 +318,25 @@ CREATE TRIGGER IF NOT EXISTS note_sections_au AFTER UPDATE ON note_sections BEGI
 END;
 INSERT INTO note_sections_fts(note_sections_fts) VALUES ('rebuild');
 """),
+    # 雷达论文多轮问答：每条推荐一个会话线程，消息落库（刷新页面/入库后继续问都能接上）
+    (8, """
+CREATE TABLE IF NOT EXISTS paper_qa_sessions (
+    id TEXT PRIMARY KEY,
+    rec_id TEXT NOT NULL,
+    title TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pqa_sessions_rec ON paper_qa_sessions(rec_id);
+CREATE TABLE IF NOT EXISTS paper_qa_messages (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,              -- user | assistant
+    content TEXT NOT NULL,
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pqa_msgs_session ON paper_qa_messages(session_id);
+"""),
 ]
 
 FTS_AVAILABLE = True

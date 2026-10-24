@@ -64,3 +64,18 @@ def get_profile():
 def pin(body: dict):
     profile.set_pinned(body.get("terms", []))
     return {"ok": True, "profile": profile.get()}
+
+
+@router.get("/{rec_id}/ask")
+def paper_qa_session(rec_id: str):
+    """取该推荐的论文问答会话（含历史），用于前端原地恢复对话。"""
+    return digest.paper_qa_session(rec_id)
+
+
+@router.post("/{rec_id}/ask")
+def paper_qa_ask(rec_id: str, body: dict):
+    """论文多轮追问：每条推荐一个持久会话，服务端维护历史。"""
+    try:
+        return digest.ask_paper(rec_id, body.get("question", ""), body.get("session_id", ""))
+    except ValueError as e:
+        raise HTTPException(404 if "not found" in str(e) else 400, str(e)) from e

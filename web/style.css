@@ -135,6 +135,14 @@ hr.thin { border: none; border-top: 1px solid var(--line); margin: 16px 0; }
 .tldr { margin: 8px 0 4px; padding: 8px 12px; background: var(--auto-bg); border-left: 2px solid var(--auto-line); font-size: 13.5px; }
 .why { font-size: 12.5px; color: var(--ink-2); margin: 4px 0 8px; }
 .fb-row { display: flex; gap: 6px; align-items: center; }
+.ask-box { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--panel); }
+.ask-msgs { max-height: 260px; overflow-y: auto; font-size: 13px; }
+.ask-msg { margin: 3px 0; white-space: pre-wrap; word-break: break-word; }
+.ask-msg.user { color: var(--ink-2); }
+.ask-msg.user::before { content: "问"; font-weight: 700; color: var(--ink); margin-right: 6px; font-size: 11px; }
+.ask-msg.assistant::before { content: "答"; font-weight: 700; color: var(--acc); margin-right: 6px; font-size: 11px; }
+.ask-in { display: flex; gap: 6px; margin-top: 8px; }
+.ask-in input { flex: 1; }
 .st-done { color: var(--ink-3); font-size: 12px; }
 
 /* ---------- 笔记 ---------- */
