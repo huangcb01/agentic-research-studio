@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -16,7 +15,6 @@ from fastapi.responses import FileResponse
 from app.core import db, netguard, store, tasks, util
 from app.ingest import pipeline
 from app.notes import bibtex
-from app.notes import service as note_service
 
 router = APIRouter()
 
@@ -215,25 +213,11 @@ def edit_segment(source_id: str, seq: int, body: dict):
     """逐段纠错：修改解析出的片段文本并重嵌入向量。"""
     if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
         raise HTTPException(404, "source not found")
-    seg = db.one("SELECT * FROM segments WHERE source_id=? AND seq=?", (source_id, seq))
-    if not seg:
-        raise HTTPException(404, "segment not found")
-    text = (body.get("text") or "").strip()
-    if not text:
-        raise HTTPException(400, "text required")
-    db.x("UPDATE segments SET text=?, hash=? WHERE id=?", (text, hashlib.sha256(text.encode()).hexdigest()[:16], seg["id"]))
     try:
-        from app.core.vectors import get_embedder, get_vector_store
-
-        vec = get_embedder().embed([text])[0]
-        get_vector_store().upsert_segments(
-            [{"id": seg["id"], "vector": [float(x) for x in vec], "source_id": source_id, "seq": seq}]
-        )
-    except Exception as e:
-        # 文本已落库，重嵌入失败只影响向量召回（向量停留在旧值）——必须留痕，否则与"召回差"不可区分
-        log.warning("segment re-embed failed %s#%s: %s", source_id, seq, e)
-    db.record_event("user", "segment-edited", source_id, {"seq": seq})
-    return {"ok": True, "segment_id": seg["id"]}
+        segment_id = pipeline.edit_segment_text(source_id, seq, body.get("text", ""))
+    except ValueError as e:
+        raise HTTPException(404 if "not found" in str(e) else 400, str(e)) from e
+    return {"ok": True, "segment_id": segment_id}
 
 
 @router.get("/{source_id}/file")
@@ -254,23 +238,12 @@ def get_file(source_id: str, inline: bool = False):
 def merge(source_id: str, body: dict):
     """把 duplicate_of 的片段并入本来源（去重合并）。"""
     target = str(body.get("duplicate_of") or "")
-    src, dst = db.one("SELECT id FROM sources WHERE id=?", (source_id,)), db.one("SELECT id FROM sources WHERE id=?", (target,))
-    if not src or not dst or src["id"] == dst["id"]:
+    if not target:
         raise HTTPException(400, "invalid merge")
-    note_service.rewrite_source_refs(src["id"], dst["id"])
-    n = pipeline.reindex_source(dst["id"])
-    db.x("DELETE FROM category_items WHERE item_kind='source' AND item_id=?", (src["id"],))
-    db.x("DELETE FROM pdf_highlights WHERE source_id=?", (src["id"],))
-    db.x("DELETE FROM sources WHERE id=?", (src["id"],))
     try:
-        from app.sync import sidecar
-
-        sidecar.delete_source(src["id"])
-    except Exception as e:
-        # sidecar 清理是 best-effort：主库已删，残留文件只占磁盘不影响一致性
-        log.debug("sidecar cleanup after merge failed %s: %s", src["id"], e)
-    db.record_event("user", "merge-sources", dst["id"], {"merged": src["id"], "segments": n})
-    return {"merged_into": dst["id"], "reindexed": n}
+        return pipeline.merge_sources(source_id, target)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 @router.post("/translate")
@@ -347,27 +320,9 @@ def add_highlight(source_id: str, body: dict):
 
 @router.delete("/{source_id}")
 def delete_source(source_id: str):
-    r = db.one("SELECT id FROM sources WHERE id=?", (source_id,))
-    if not r:
+    if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
         raise HTTPException(404, "source not found")
-    from app.core.vectors import get_vector_store
-
-    note_service.rewrite_source_refs(source_id)
-    vs = get_vector_store()
-    seg_ids = [r["id"] for r in db.q("SELECT id FROM segments WHERE source_id=?", (source_id,))]
-    vs.delete_segments(seg_ids)
-    vs.delete_titles([source_id])
-    db.x("DELETE FROM category_items WHERE item_kind='source' AND item_id=?", (source_id,))
-    db.x("DELETE FROM pdf_highlights WHERE source_id=?", (source_id,))
-    db.x("DELETE FROM sources WHERE id=?", (source_id,))
-    try:
-        from app.sync import sidecar
-
-        sidecar.delete_source(source_id)
-    except Exception as e:
-        # sidecar 清理是 best-effort：主库已删，残留文件只占磁盘不影响一致性
-        log.debug("sidecar cleanup after delete failed %s: %s", source_id, e)
-    db.record_event("user", "source-deleted", source_id)
+    pipeline.delete_source(source_id)
     return {"deleted": source_id}
 
 

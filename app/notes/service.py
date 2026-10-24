@@ -181,6 +181,33 @@ def import_note_files() -> int:
     return n
 
 
+def delete_note(note_id: str, actor: str = "user") -> None:
+    """删除笔记：文件 + DB + 向量 + 分类 + git（Web 与 MCP 共用）。"""
+    if not db.one("SELECT id FROM notes WHERE id=?", (note_id,)):
+        raise ValueError("note not found")
+    try:
+        get_vector_store().delete_note_sections(
+            [r["id"] for r in db.q("SELECT id FROM note_sections WHERE note_id=?", (note_id,))]
+        )
+        get_vector_store().delete_notes([note_id])
+    except Exception as e:
+        log.warning("note vector cleanup failed %s: %s", note_id, e)
+    p = note_path(note_id)
+    if p.exists():
+        p.unlink()
+    db.x("DELETE FROM note_sections WHERE note_id=?", (note_id,))
+    db.x("DELETE FROM anchors WHERE note_id=?", (note_id,))
+    db.x("DELETE FROM category_items WHERE item_kind='note' AND item_id=?", (note_id,))
+    db.x("DELETE FROM notes WHERE id=?", (note_id,))
+    db.record_event(actor, "note-deleted", note_id)
+    try:
+        from app.sync import rebuild as sync_rebuild
+
+        sync_rebuild.note_file_sync_hook(note_id, f"note: delete {note_id}")
+    except Exception as e:
+        log.warning("note git commit failed (%s): %s", note_id, e)
+
+
 def get_doc(note_id: str) -> sections.NoteDoc | None:
     row = db.one("SELECT * FROM notes WHERE id=?", (note_id,))
     if not row:

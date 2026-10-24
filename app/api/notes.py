@@ -126,19 +126,10 @@ def get_version(note_id: str, rev: int):
 
 @router.delete("/{note_id}")
 def delete_note(note_id: str):
-    from app.core.vectors import get_vector_store
-
     if not db.one("SELECT id FROM notes WHERE id=?", (note_id,)):
         raise HTTPException(404, "note not found")
-    get_vector_store().delete_note_sections([r["id"] for r in db.q("SELECT id FROM note_sections WHERE note_id=?", (note_id,))])
-    get_vector_store().delete_notes([note_id])
-    p = service.note_path(note_id)
-    if p.exists():
-        p.unlink()
-    db.x("DELETE FROM category_items WHERE item_kind='note' AND item_id=?", (note_id,))
-    db.x("DELETE FROM notes WHERE id=?", (note_id,))
-    db.record_event("user", "note-deleted", note_id)
-    from app.sync import rebuild as sync_rebuild
-
-    sync_rebuild.note_file_sync_hook(note_id, f"note: delete {note_id}")
+    try:
+        service.delete_note(note_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
     return {"deleted": note_id}

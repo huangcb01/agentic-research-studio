@@ -1,7 +1,7 @@
 # Agentic Knowledge Base — 功能规划与实现方案
 
-**版本**：v1.2（2026-10-02）
-**状态**：M0–M5（MVP）+ P1 + P2 全部落地 + 独立审查修复批次；里程碑与实现状态见第 6 节，变更见第 10 节。
+**版本**：v1.3（2026-10-24）
+**状态**：M0–M5（MVP）+ P1 + P2 全部落地 + 独立审查修复批次 + P3 Agent 接口重构（MCP 读写/worker/kbstat 已落地，Paseo 插件与计划任务接入中）；里程碑与实现状态见第 6 节，变更见第 10 节。
 
 ---
 
@@ -63,6 +63,17 @@
 4. ✅ 全局型问答（`/api/qa/global`：分类树 map-reduce 库级综合 + 引用硬校验；前端「全局综合」模式）
 5. ✅ 托管 Syncthing 实例启动器（`/api/admin/sync/syncthing` 探活 + 一键拉起；解冲突代码路径不变，未安装时给手动指引）
 6. ✅ 飞书/邮件推送扩展点落地（`app/push`：飞书 webhook + SMTP，未配置时 no-op 并记事件日志；日报尾部推送）
+
+### P3——Agent 接口重构（2026-10-24）——落地中 🚧
+
+定位：日常经营入口从 Web 问答页扩展到外部 agent（Paseo/OpenCode），知识库可被 agent **全权管理**；uvicorn 降为可选运行时（入库/PDF 浏览/精修仍走 Web）。
+
+1. ✅ **MCP 写/任务工具（token 门控）**：`.env` `KB_MCP_WRITABLE=1` + 客户端进程 env 注入一致 `KB_MCP_TOKEN` 才暴露；写 10（create/write/update_section/delete note、create/set/merge category、delete/merge source、edit_segment）+ 任务 5（ingest_file/run_radar/run_lint/run_version_check/job_status）；写路径与 Web 共用 `persist_note`/`pipeline`（版本/git/向量/用户区保护一致）；片段纠错、删/并来源、删笔记提取为 pipeline/service 共享函数
+2. ✅ **detached worker**（`app/workers/`）：radar / ingest / lint / version-check / weekly / compile 六个任务模块，`start_new_session` 子进程不随 MCP/agent 会话消亡、不阻塞 stdio；状态复用 `jobs` 表（MCP `kb_job_status`、Web `/api/jobs`、面板三处同源），worker 结束追加 `RESULT: <json>` 供结构化提取
+3. ✅ **只读状态 CLI**（`app/kbstat.py`）：快照（服务探活/统计/雷达/事件/任务）+ `search`（笔记/来源文本快照，附件源用），不依赖 uvicorn
+4. ✅ **调度器接管开关**：`KB_SCHEDULER_ENABLED=false` 时 APScheduler 整体不启动（定时任务由 Paseo 计划任务接管，避免双跑）
+5. 🚧 **Paseo 插件**（`tools/paseo-kb/`）：创建钩子向 KB workspace 的 agent 注入 MCP + token + 权限收紧；工作区仪表盘面板（kbstat）；笔记/来源附件源
+6. 🚧 **Paseo 计划任务 ×4**：每日雷达 / 周报 / 体检 / 版本跟踪（cron 与原 APScheduler 一致）
 
 ## 3. 架构
 
@@ -294,6 +305,7 @@ agentic-knowledge-base/
 
 ## 10. 变更记录
 
+- **v1.3（2026-10-24）Agent 接口重构（P3）**：MCP 从只读扩展为读写（10 写工具 + 5 任务工具，`KB_MCP_WRITABLE` + `KB_MCP_TOKEN` 双重门控，缺省纯只读不变）；新增 `app/workers/` detached 任务进程（radar/ingest/lint/version-check/weekly/compile，状态复用 jobs 表）与 `app/kbstat` 只读 CLI；`KB_SCHEDULER_ENABLED` 开关支持调度外移（Paseo 计划任务）；片段纠错/删并来源/删笔记收敛为 pipeline/service 共享函数；Paseo 插件（MCP 注入钩子 + 仪表盘面板 + 附件源）与 4 条计划任务接入外部 agent 经营入口；`tests/test_mcp_write.py` 7 例（含 worker 入库端到端、用户区逐字节保护、token 门控），全量 171 例通过。
 - **v1.2（2026-10-02）独立审查修复批次**：P0 安全 3 项（MCP 路径穿越 / SSRF+上传上限 / store 前缀）/ P1 功能 5 项（arXiv 版本 / bibtex note_ids / compose 默认认证 / lint 忽略保持 / 分类环检测）/ P2 可靠性 12 项 / P3 可维护性（app.js 拆分、mypy 清零、whisper 缓存、死代码、tasks 长任务池）/ P4 一致性（PDF 原件内联查看、片段逐段纠错、sidecar + rebuild 从机闭环、同步边界文档）；逐项判定见 `docs/bug-20261002-review-fixes.md`。
 - **v1.1（2026-10-02）MVP + P1 + P2 全部落地**：M0–M5（入库/笔记/分类/问答/雷达/BibTeX/双机同步/前端 SPA）之上完成 P1（MCP、Deep Research、周报、编译视图、深度档位、lint 体检、音频入库、PPT VLM 图注）与 P2（高亮+划词翻译、雷达多源+忽略规则、arXiv 版本跟踪、全局问答、Syncthing 启动器、飞书/邮件推送）。新增迁移 v4/v5；前端新增体检/深度研究视图、分类编译、全局问答、高亮/翻译、版本更新面板；`tests/test_p1p2.py` 18 例全离线通过，共 48 例全绿。
 - **v1.0（2026-10-02）定稿**：确认新建 local-first Web 应用、混合模型、应用内推送起步；新增 BibTeX 导出；确认外部 Syncthing + notes git + agent 冲突合并；Windows/Linux 双平台；功能清单增删（+segment 纠错、+MCP、+Deep Research 自研、+重复合并 M1、+矛盾检测入 lint、+PDF 划词翻译、+周回顾、+多源雷达、+版本跟踪；−文件夹监听、−播客）；**检索工具化（D7）**；**Deep Research 框架内重实现（D8）**。

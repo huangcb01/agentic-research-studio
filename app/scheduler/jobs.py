@@ -73,6 +73,10 @@ def start() -> BackgroundScheduler | None:
     global _s
     if not settings.is_primary or _s is not None:
         return _s
+    # 调度由 Paseo 计划任务等外部机制接管时（KB_SCHEDULER_ENABLED=false）整体不启动
+    if not settings.scheduler_enabled:
+        log.info("scheduler disabled by KB_SCHEDULER_ENABLED=false（定时任务由外部机制接管）")
+        return None
     # cron 表达式按机器本地时区解释（个人本地工具，设时间符合直觉）
     # 错过补偿：机器休眠/卡顿错过 cron 窗口后 1 小时宽限期内补跑，多次错过合并成一次
     _s = BackgroundScheduler()

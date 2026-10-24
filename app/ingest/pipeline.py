@@ -183,3 +183,80 @@ def reindex_source(source_id: str) -> int:
     get_vector_store().delete_segments(seg_ids)  # 用查出的真实 id 删向量（不再硬编码 range）
     _store_segments(source_id, parsed)
     return parsed.n_segments
+
+
+def edit_segment_text(source_id: str, seq: int, text: str, actor: str = "user") -> str:
+    """逐段纠错：修改片段文本并重嵌入向量（Web 与 MCP 共用）。返回 segment_id。"""
+    if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
+        raise ValueError("unknown source")
+    seg = db.one("SELECT * FROM segments WHERE source_id=? AND seq=?", (source_id, seq))
+    if not seg:
+        raise ValueError("segment not found")
+    text = (text or "").strip()
+    if not text:
+        raise ValueError("text required")
+    db.x("UPDATE segments SET text=?, hash=? WHERE id=?", (text, hashlib.sha256(text.encode()).hexdigest()[:16], seg["id"]))
+    try:
+        # 函数内延迟导入：与调用方（API 测试等）对 app.core.vectors 的运行时 patch 保持兼容
+        from app.core.vectors import get_embedder, get_vector_store
+
+        vec = get_embedder().embed([text])[0]
+        get_vector_store().upsert_segments(
+            [{"id": seg["id"], "vector": [float(x) for x in vec], "source_id": source_id, "seq": seq}]
+        )
+    except Exception as e:
+        # 文本已落库，重嵌入失败只影响向量召回（向量停留在旧值）——必须留痕，否则与"召回差"不可区分
+        log.warning("segment re-embed failed %s#%s: %s", source_id, seq, e)
+    db.record_event(actor, "segment-edited", source_id, {"seq": seq})
+    return seg["id"]
+
+
+def delete_source(source_id: str, actor: str = "user") -> None:
+    """删除来源：笔记引用改写 + 向量/索引/分类清理（Web 与 MCP 共用）。"""
+    from app.notes import service as note_service
+
+    if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
+        raise ValueError("unknown source")
+    from app.core.vectors import get_vector_store
+
+    note_service.rewrite_source_refs(source_id)
+    vs = get_vector_store()
+    seg_ids = [r["id"] for r in db.q("SELECT id FROM segments WHERE source_id=?", (source_id,))]
+    vs.delete_segments(seg_ids)
+    vs.delete_titles([source_id])
+    db.x("DELETE FROM category_items WHERE item_kind='source' AND item_id=?", (source_id,))
+    db.x("DELETE FROM pdf_highlights WHERE source_id=?", (source_id,))
+    db.x("DELETE FROM sources WHERE id=?", (source_id,))
+    try:
+        from app.sync import sidecar
+
+        sidecar.delete_source(source_id)
+    except Exception as e:
+        # sidecar 清理是 best-effort：主库已删，残留文件只占磁盘不影响一致性
+        log.debug("sidecar cleanup after delete failed %s: %s", source_id, e)
+    db.record_event(actor, "source-deleted", source_id)
+
+
+def merge_sources(source_id: str, duplicate_of: str, actor: str = "user") -> dict:
+    """把 duplicate_of 的片段并入本来源（去重合并）。Web 与 MCP 共用。"""
+    from app.notes import service as note_service
+
+    src, dst = (
+        db.one("SELECT id FROM sources WHERE id=?", (source_id,)),
+        db.one("SELECT id FROM sources WHERE id=?", (duplicate_of,)),
+    )
+    if not src or not dst or src["id"] == dst["id"]:
+        raise ValueError("invalid merge")
+    note_service.rewrite_source_refs(src["id"], dst["id"])
+    n = reindex_source(dst["id"])
+    db.x("DELETE FROM category_items WHERE item_kind='source' AND item_id=?", (src["id"],))
+    db.x("DELETE FROM pdf_highlights WHERE source_id=?", (src["id"],))
+    db.x("DELETE FROM sources WHERE id=?", (src["id"],))
+    try:
+        from app.sync import sidecar
+
+        sidecar.delete_source(src["id"])
+    except Exception as e:
+        log.debug("sidecar cleanup after merge failed %s: %s", source_id, e)
+    db.record_event(actor, "merge-sources", dst["id"], {"merged": src["id"], "segments": n})
+    return {"merged_into": dst["id"], "reindexed": n}

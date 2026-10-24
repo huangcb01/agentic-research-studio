@@ -65,7 +65,7 @@ docker compose up -d    # 数据落在 kb-data 卷
 
 ## 作为 MCP Server 使用
 
-知识库可被 OpenCode / Claude 等外部 agent 以 MCP（stdio）方式只读查询：
+知识库可被 OpenCode / Claude / Paseo 等外部 agent 以 MCP（stdio）方式查询与**全权管理**：
 
 ```json
 {
@@ -74,13 +74,30 @@ docker compose up -d    # 数据落在 kb-data 卷
       "command": "uv",
       "args": ["run", "python", "-m", "app.mcp"],
       "cwd": "/path/to/agentic-knowledge-base",
-      "env": { "KB_DATA_DIR": "/path/to/data" }
+      "env": {
+        "KB_DATA_DIR": "/path/to/data",
+        "KB_MCP_TOKEN": "<与 .env 中 KB_MCP_TOKEN 一致>"
+      }
     }
   }
 }
 ```
 
-工具：`kb_search`（混合检索）、`kb_read_note`（笔记全文）、`kb_read_segment`（片段原文）、`kb_get_bibtex`、`kb_list_categories`。
+- **只读工具（恒开放）**：`kb_search` / `kb_list_sources` / `kb_read_note` / `kb_read_segment` / `kb_get_bibtex` / `kb_list_categories` / `kb_latest_digest`
+- **写 / 任务工具（门控）**：需 ① `.env` 设 `KB_MCP_WRITABLE=1`，② 客户端在进程 env 注入与之一致的 `KB_MCP_TOKEN`。缺任一项时这些工具不暴露、调用被拒：
+  - 笔记：`kb_create_note` / `kb_write_note` / `kb_update_section`（仅 auto 区，用户手写内容不被触碰）/ `kb_delete_note`
+  - 分类：`kb_create_category` / `kb_set_category`（空串=取消归类）/ `kb_merge_category`
+  - 来源：`kb_delete_source` / `kb_merge_source` / `kb_edit_segment`（片段纠错+重嵌入）
+  - 任务（detached worker，`kb_job_status` 查询）：`kb_ingest_file` / `kb_run_radar` / `kb_run_lint` / `kb_run_weekly` / `kb_run_version_check` / `kb_compile_wiki`
+
+写操作与 Web UI 走同一 `persist_note` / `pipeline` 通道：auto/用户区分离、版本历史、git 自动提交、向量重算全部一致；任务状态落 `jobs` 表，与 Web `/api/jobs` 同源。
+
+配套只读 CLI（Paseo 插件仪表盘 / 巡检用，不依赖 uvicorn）：
+
+```bash
+uv run python -m app.kbstat                 # 状态快照 JSON（服务探活/统计/雷达/事件/任务）
+uv run python -m app.kbstat search --kind notes|sources --q 查询   # 附件源检索
+```
 
 ## 数据布局
 

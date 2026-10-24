@@ -32,6 +32,16 @@ class Settings(BaseSettings):
     # 重排是端到端检索的主要耗时来源；先用少量高质量候选控制延迟。
     rerank_candidates: int = Field(default=12, ge=1, le=120)
 
+    # --- MCP（外部 agent 接口：Paseo/OpenCode 等经 stdio MCP 接入）---
+    # 开启后暴露写/任务工具（建/改/删笔记、分类管理、入库、雷达等）；默认只读
+    mcp_writable: bool = False
+    # 写工具共享密钥：客户端（如 Paseo 插件）必须在进程 env 注入一致值才放行写操作
+    mcp_token: str = ""
+
+    # --- 应用内调度器 ---
+    # false 时不启动 APScheduler（定时任务由 Paseo 计划任务等外部机制接管），避免双跑
+    scheduler_enabled: bool = True
+
     # --- 部署 / 同步 ---
     # 只有主节点跑每日雷达等定时任务（双机一主一从）
     is_primary: bool = True
