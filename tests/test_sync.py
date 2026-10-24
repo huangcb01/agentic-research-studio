@@ -8,10 +8,10 @@ from app.sync import gitnotes
 
 
 def _rmtree_note(note_id: str) -> None:
-    """模拟对端删除笔记：整个笔记目录（note.md + 附件）从本机消失。"""
+    """模拟对端删除笔记：整个笔记目录（<标题>.md + 附件）从本机消失。"""
     import shutil
 
-    d = gitnotes.repo_dir() / note_id
+    d = service.note_path(note_id).parent
     if d.is_dir():
         shutil.rmtree(d, ignore_errors=True)
 
@@ -36,16 +36,16 @@ def test_conflict_resolution_preserves_user_and_removes_conflict():
     gitnotes.commit("base")
 
     theirs = "---\ntitle: T\n---\n<!-- auto:begin:overview -->\n远端概述\n<!-- auto:end:overview -->\n"
-    d = gitnotes.repo_dir() / note_id
-    (d / "note.md.conflict-20260101").write_text(theirs, encoding="utf-8")
+    md = service.note_path(note_id)
+    (md.with_name(md.name + ".conflict-20260101")).write_text(theirs, encoding="utf-8")
 
     from app.sync import rebuild as sync_rebuild
 
     resolved = sync_rebuild.poll_conflicts()
     assert resolved, "应消解冲突"
-    md = service.read_note(note_id)
-    assert "用户内容ABC必须保留" in md  # 用户区本地优先
-    assert not (d / "note.md.conflict-20260101").exists()
+    md_text = service.read_note(note_id)
+    assert "用户内容ABC必须保留" in md_text  # 用户区本地优先
+    assert not md.with_name(md.name + ".conflict-20260101").exists()
     assert db.one("SELECT 1 FROM events WHERE action='conflict-resolved'")
     assert db.one("SELECT 1 FROM note_sections WHERE note_id=? AND body_md LIKE '%远端概述%'", (note_id,))
 
@@ -59,9 +59,8 @@ def test_startup_sync_resolves_before_absorbing_uncommitted_ours():
     service.persist_note(note_id, base, "ai")
     ours = base.replace("BASE", "OURS")
     service.write_note(note_id, ours)
-    (paths.notes_dir() / note_id / "note.md.conflict-20260101").write_text(
-        base.replace("BASE", "THEIRS"), encoding="utf-8"
-    )
+    md = service.note_path(note_id)
+    md.with_name(md.name + ".conflict-20260101").write_text(base.replace("BASE", "THEIRS"), encoding="utf-8")
     out = sync_rebuild.startup_sync()
     assert out["conflicts"]
     merged = service.read_note(note_id)
@@ -93,12 +92,13 @@ def test_conflict_without_main_file_keeps_peer_note_contents():
 
 def test_revert_file():
     note_id = service.create_note("T", [])
-    service.write_note(note_id, "---\ntitle: T\n---\nv1\n")
+    service.write_note(note_id, "---\nid: " + note_id + "\ntitle: T\n---\nv1\n")
     gitnotes.init()
     gitnotes.commit("v1")
-    service.write_note(note_id, "---\ntitle: T\n---\nv2\n")
+    service.write_note(note_id, "---\nid: " + note_id + "\ntitle: T\n---\nv2\n")
     gitnotes.commit("v2")
-    assert gitnotes.revert_file(f"{note_id}/note.md", 1)
+    rel = service.note_path(note_id).relative_to(gitnotes.repo_dir()).as_posix()
+    assert gitnotes.revert_file(rel, 1)
     assert "v1" in service.read_note(note_id)
 
 
@@ -169,7 +169,7 @@ def test_startup_sync_refreshes_existing_peer_note_cache():
     note_id = service.create_note("旧标题", ["src_a"])
     service.persist_note(note_id, "---\ntitle: 旧标题\nsource_ids: [src_a]\n---\n旧内容\n", "user")
     old_section_id = db.one("SELECT id FROM note_sections WHERE note_id=?", (note_id,))["id"]
-    p = paths.notes_dir() / note_id / "note.md"
+    p = service.note_path(note_id)
     p.write_text("---\ntitle: 新标题\nsource_ids: [src_b]\n---\n新内容\n", encoding="utf-8")
     out = service.import_note_files()
     assert out == 0

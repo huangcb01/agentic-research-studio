@@ -50,6 +50,7 @@ def get_note(note_id: str):
     return {
         "note_id": note_id,
         "md": md,
+        "md_path": service.note_rel(note_id),
         "frontmatter": doc.frontmatter,
         "blocks": [{"kind": b.kind, "key": b.key, "body": b.body} for b in doc.blocks],
         "sections": db.q("SELECT id, seq, kind, heading FROM note_sections WHERE note_id=? ORDER BY seq", (note_id,)),

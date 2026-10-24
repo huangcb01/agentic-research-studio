@@ -115,7 +115,8 @@ def resolve_all() -> list[dict]:
         try:
             ours = main.read_text(encoding="utf-8") if main.exists() else ""
             theirs = conflict.read_text(encoding="utf-8")
-            rel = main.name
+            # 相对仓库根的路径（笔记在子目录内，basename 会取不到 git 里的 base 版本）
+            rel = main.relative_to(gitnotes.repo_dir()).as_posix()
             if not ours.strip():
                 # 主文件可能被 Syncthing 删除/尚未落盘；此时没有本地用户内容可合并，
                 # 直接保留冲突副本，避免纯用户笔记或 frontmatter 被合并成空文件。

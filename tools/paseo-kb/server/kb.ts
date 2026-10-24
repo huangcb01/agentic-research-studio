@@ -297,7 +297,7 @@ function noteFromApi(root: string, res: unknown, noteId: string): {
   relpath: string;
   md: string;
 } {
-  const r = res as { md?: string; frontmatter?: Record<string, unknown> };
+  const r = res as { md?: string; frontmatter?: Record<string, unknown>; md_path?: string };
   let md = r.md ?? "";
   if (md.startsWith("---")) {
     const end = md.indexOf("\n---", 3);
@@ -306,10 +306,12 @@ function noteFromApi(root: string, res: unknown, noteId: string): {
   md = md.replace(/<!--[\s\S]*?-->\s*/g, "");
   const env = readKbEnv(root);
   const notesDir = env.dataDir ? join(env.dataDir, "notes") : join(root, "data", "notes");
+  // 目录名=标题：实际路径以 API 的 md_path（相对 data/）为准，旧版回退 <id>/note.md
+  const relInNotes = r.md_path ? String(r.md_path).replace(/^notes\//, "") : join(noteId, "note.md");
   return {
     note_id: noteId,
     title: String(r.frontmatter?.title || noteId),
-    relpath: relative(root, join(notesDir, noteId, "note.md")),
+    relpath: relative(root, join(notesDir, relInNotes)),
     md,
   };
 }

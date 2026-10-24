@@ -32,6 +32,16 @@ def _latest_file(source_id: str) -> dict | None:
     )
 
 
+def note_dir_of(note_id: str) -> Path:
+    """笔记目录（目录名=标题，必须查 DB 的 md_path；无行时退回旧 ID 目录兜底）。"""
+    row = db.one("SELECT md_path FROM notes WHERE id=?", (note_id,))
+    rel = (row or {}).get("md_path") or ""
+    parts = rel.split("/")
+    if len(parts) >= 3 and parts[0] == "notes":
+        return paths.notes_dir() / parts[1]
+    return paths.notes_dir() / note_id
+
+
 def _chash_of(file_row: dict) -> str:
     if file_row.get("sha256"):
         return file_row["sha256"]
@@ -98,7 +108,7 @@ def place_to_note(source_id: str, note_id: str) -> bool:
     f = _latest_file(source_id)
     if not f:
         return False
-    target_dir = paths.notes_dir() / note_id
+    target_dir = note_dir_of(note_id)
     target_dir.mkdir(parents=True, exist_ok=True)
     filename = f["filename"] or f["source_id"].replace("src_", "src")
     target = target_dir / filename
@@ -137,7 +147,7 @@ def copy_to_note(source_id: str, note_id: str) -> bool:
     if not resolved:
         return False
     f, src = resolved
-    target_dir = paths.notes_dir() / note_id
+    target_dir = note_dir_of(note_id)
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / f["filename"]
     if target.is_file():
@@ -152,10 +162,12 @@ def copy_to_note(source_id: str, note_id: str) -> bool:
 
 def ensure_note_attachments(note_id: str) -> int:
     """保证笔记目录里齐了它引用来源的附件（home 来源落位、其他来源放副本）。返回动过的来源数。"""
-    row = db.one("SELECT source_ids FROM notes WHERE id=?", (note_id,))
+    row = db.one("SELECT source_ids, md_path FROM notes WHERE id=?", (note_id,))
     if not row:
         return 0
     sids = json.loads(row.get("source_ids") or "[]")
+    md_parts = (row.get("md_path") or "").split("/")
+    own_dir = md_parts[1] if len(md_parts) >= 3 and md_parts[0] == "notes" else note_id
     n = 0
     for sid in sids:
         if not db.one("SELECT 1 FROM sources WHERE id=?", (sid,)):
@@ -163,8 +175,8 @@ def ensure_note_attachments(note_id: str) -> int:
         f = _latest_file(sid)
         if not f:
             continue
-        home_note = (f["raw_path"] or "").split("/")
-        is_home = len(home_note) >= 2 and home_note[1] == note_id
+        raw_parts = (f["raw_path"] or "").split("/")
+        is_home = len(raw_parts) >= 2 and raw_parts[0] == "notes" and raw_parts[1] == own_dir
         if is_home:
             if place_to_note(sid, note_id):
                 n += 1
@@ -179,8 +191,9 @@ def relocate_canonical(note_id: str, source_id: str) -> None:
     if not f:
         return
     p = store.resolve(f["raw_path"])
-    home = (f["raw_path"] or "").split("/")
-    if len(home) < 2 or home[1] != note_id:
+    raw_parts = (f["raw_path"] or "").split("/")
+    own_dir = note_dir_of(note_id).name
+    if len(raw_parts) < 2 or raw_parts[0] != "notes" or raw_parts[1] != own_dir:
         return  # 本笔记不是 canonical 家（只是副本）→ 随目录删除即可
     if not p.is_file():
         return
@@ -190,7 +203,7 @@ def relocate_canonical(note_id: str, source_id: str) -> None:
         (source_id, note_id),
     )
     if other:
-        target_dir = paths.notes_dir() / other["id"]
+        target_dir = note_dir_of(other["id"])
     else:
         target_dir = paths.unfiled_dir(source_id)
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -239,7 +252,7 @@ def cleanup_source_files(source_id: str, note_ids: list[str] | None = None,
     # 各笔记目录里的副本（含 _unfiled/<sid>/ 家目录）
     dirs: list[Path] = [paths.unfiled_dir(source_id)]
     if note_ids:
-        dirs += [paths.notes_dir() / nid for nid in note_ids]
+        dirs += [note_dir_of(nid) for nid in note_ids]
     else:
         nd = paths.notes_dir()
         dirs += [d for d in nd.iterdir() if d.is_dir() and not d.name.startswith("_")]
@@ -254,3 +267,21 @@ def cleanup_source_files(source_id: str, note_ids: list[str] | None = None,
     if uf.is_dir() and not any(uf.iterdir()):
         with contextlib.suppress(OSError):
             uf.rmdir()
+
+
+def rename_note_dir_prefix(old_dir: str, new_dir: str) -> int:
+    """笔记目录改名后：改写指向该目录的 source_files.raw_path + 重写受影响 sidecar。"""
+    prefix_old = f"notes/{old_dir}/"
+    prefix_new = f"notes/{new_dir}/"
+    n = 0
+    sids: set[str] = set()
+    for f in db.q("SELECT * FROM source_files"):
+        rp = f.get("raw_path") or ""
+        if rp.startswith(prefix_old):
+            db.x("UPDATE source_files SET raw_path=? WHERE id=?",
+                 (prefix_new + rp[len(prefix_old):], f["id"]))
+            sids.add(f["source_id"])
+            n += 1
+    for sid in sids:
+        _rewrite_sidecar(sid)
+    return n

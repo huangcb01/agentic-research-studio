@@ -50,7 +50,7 @@ class NoteDoc:
 
 # ---------------- frontmatter（轻量 YAML 子集）----------------
 
-_FM_ORDER = ["title", "type", "source_ids", "category", "tags", "external_id", "created", "updated"]
+_FM_ORDER = ["id", "title", "type", "source_ids", "category", "tags", "external_id", "created", "updated"]
 
 
 def parse_frontmatter(text: str) -> tuple[dict, str]:
