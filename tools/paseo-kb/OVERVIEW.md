@@ -10,8 +10,9 @@
    - 显式传 `PYTHONPATH`（仓库根）与 `KB_DATA_DIR`（.env 值绝对化），cwd 不受 provider 归一化影响；
    - `toolPolicy.preapproved` 预批准全部 `kb_*` 工具（免逐次询问；写权限仍由 KB 侧 token 把关）。
 
-2. **知识库统一面板**（右侧边栏 / Explorer tab「知识库」，`locations: ["explorer"]`）
-   - 不占「新建标签页」入口（3 个旧 tab 已收敛为 1 个 Explorer tab，旧 tab 关闭即可）；
+2. **知识库统一面板**（「知识库」tab，`locations: ["workspace", "explorer"]`）
+   - 两个位置都能打开：右侧边栏（Explorer）或主窗口「新建标签页」——按布局需要任选；
+   - 3 个旧 tab（知识库/KB 雷达/KB 笔记）已收敛为本面板，若还留着直接关闭；
    - 面板内「雷达 / 笔记 / 总览」三个 section 切换，激活 section 与选中笔记经 `useTabState` 持久化（关 tab / 重启应用后恢复）；
    - **总览 section**：数据源 `python -m app.kbstat`（不依赖 uvicorn 运行）：服务探活 / 来源·笔记·片段·分类计数 / 同步冲突 / 最新雷达 Top5 / 最近任务 / 最近事件；30s 自动刷新 + 手动刷新；
    - **雷达 section**：
