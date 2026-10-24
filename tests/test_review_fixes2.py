@@ -249,38 +249,6 @@ def test_sync_lock_stale_stealable():
 # ---------------- P3-10 工具异常回喂模型 ----------------
 
 
-def test_runtime_tool_error_feeds_model(monkeypatch):
-    """execute 抛异常时应回喂 error 给模型自愈，而不是炸掉整个 agent 循环。"""
-    import app.core.llm as L
-    from app.agents import runtime
-
-    class _FakeLLM:
-        def __init__(self):
-            self.n = 0
-
-        def chat(self, messages, tools=None, **kw):
-            self.n += 1
-            if self.n == 1:
-                return L.LLMResult(tool_calls=[L.ToolCall("boom", {})])
-            return L.LLMResult(content="最终答案")
-
-    fake = _FakeLLM()
-    monkeypatch.setattr(L, "get_strong", lambda: fake)
-
-    calls: list[str] = []
-
-    def execute(name, args, ctx):
-        calls.append(name)
-        if name == "boom":
-            raise ValueError("tool exploded")
-        return "ok", None
-
-    out = runtime.run("sys", "q", [], execute, max_turns=4)
-    assert calls == ["boom"]
-    assert out["answer"] == "最终答案", f"工具异常应回喂模型继续，实际: {out}"
-    assert not out.get("truncated")
-
-
 # ---------------- P3-9 调度器错过补偿 ----------------
 
 
@@ -426,14 +394,6 @@ def test_gitnotes_explicit_utf8():
     src = inspect.getsource(gitnotes._git)
     assert 'encoding="utf-8"' in src, "Windows GBK 控制台下 text=True 会 UnicodeDecodeError"
 
-
-# ---------------- P3-12 会话消息排序稳定性 ----------------
-
-
-def test_qa_session_messages_ordered_by_rowid():
-    from app.api import qa
-
-    assert "rowid" in inspect.getsource(qa.get_session), "同秒多条消息需 rowid 兜底排序"
 
 
 if __name__ == "__main__":  # pragma: no cover

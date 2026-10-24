@@ -334,20 +334,6 @@ def test_auth_token_ttl(monkeypatch):
     assert auth.is_valid_token(auth.issue_token("pw123"))
 
 
-# ---------------- P2-20 QA 取消 ----------------
-
-
-def test_qa_ask_respects_cancel():
-    from app.qa import agent
-
-    _ingest("# Q\n\n答案材料。\n")
-    ev = threading.Event()
-    ev.set()
-    res = agent.ask("材料是什么？", None, 4, cancel=ev)
-    assert res.get("cancelled") is True or res.get("truncated") is True
-    assert res.get("steps", []) == [], "已取消时不应发生任何工具轮次"
-
-
 # ---------------- P2 tasks：重启清扫 + 研究长任务池 ----------------
 
 

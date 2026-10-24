@@ -68,13 +68,6 @@ def test_compose_no_dead_bind_port():
 # ---------------- P1-2 QA 范围键名 ----------------
 
 
-def test_frontend_scope_sends_backend_keys():
-    """前端 scope 键必须是后端认识的 note_ids/source_ids（不再是 notes/srcs）。"""
-    js = (ROOT / "web" / "app-views-extra.js").read_text(encoding="utf-8")
-    assert "note_ids" in js and "source_ids" in js
-    assert '[k + "s"]' not in js, "前端仍在拼旧键名（notes/srcs），后端解析为 None = 全库"
-
-
 def test_scope_backend_contract():
     """guard：后端对 note_ids/source_ids 的解析与过滤行为。"""
     from app.qa import retrieval
@@ -85,18 +78,6 @@ def test_scope_backend_contract():
     assert a["source_id"] in sids and b["source_id"] not in sids
     r = retrieval.search("内容", k=10, scope={"source_ids": [a["source_id"]]})
     assert r and all(h["source_id"] == a["source_id"] for h in r)
-
-
-def test_qa_scope_end_to_end():
-    """guard：经完整 QA agent 工具循环，范围外的来源不得被引用。"""
-    from app.qa import agent
-
-    a = _ingest("# 范围源\n\nALPHA-UNIQ-3 甲内容。\n")
-    _ingest("# 范围外\n\nBETA-UNIQ-3 乙内容。\n")
-    out = agent.ask("内容", {"source_ids": [a["source_id"]]}, max_turns=4)
-    cits = out.get("citations") or []
-    assert cits, "QA 应产生引用"
-    assert all(c["source_id"] == a["source_id"] for c in cits), "范围外的来源被引用了"
 
 
 # ---------------- P1-3 SSRF 重定向护栏下沉 netguard ----------------
@@ -479,13 +460,6 @@ def test_frontend_statusbar_includes_queued():
 def test_frontend_resolve_toast_uses_length():
     js = (ROOT / "web" / "app-views-extra.js").read_text(encoding="utf-8")
     assert "r.resolved.length" in js, "resolved 是数组，直接插模板会显示 [object Object]"
-
-
-def test_frontend_sse_parse_guarded():
-    js = (ROOT / "web" / "app-views-extra.js").read_text(encoding="utf-8")
-    idx = js.index("cb.onStep(JSON.parse")
-    seg = js[max(0, idx - 250): idx + 250]
-    assert "try" in seg and "catch" in seg, "SSE 流式帧 JSON.parse 未容错，坏帧会中断整个问答流"
 
 
 def test_frontend_editor_beforeunload_guard():

@@ -136,21 +136,10 @@ class MockLLM:
         agent = _agent_name(messages)
         user = _last_user(messages)
 
-        def has_tool(name: str) -> bool:
-            return bool(tools) and any(t.get("function", {}).get("name") == name for t in (tools or []))
-
         if agent == "NOTE_WRITER":
             return LLMResult(content=_mock_note(user))
         if agent == "SECTION_WRITER":
             return LLMResult(content=_mock_section(user))
-        if agent == "QA_AGENT" and has_tool("search"):
-            n_assistant = sum(1 for m in messages if m.get("role") == "assistant")
-            if n_assistant == 0:
-                qz = _extract_question(user)
-                return LLMResult(tool_calls=[ToolCall("search", {"query": qz})])
-            return LLMResult(
-                tool_calls=[ToolCall("answer", {"answer": _mock_qa_answer(messages, user), "citations": _mock_citations(messages)})]
-            )
         if agent == "CLASSIFY_NAME":
             return LLMResult(content=json.dumps({"names": _mock_names(user)}, ensure_ascii=False))
         if agent == "CLASSIFY_ASSIGN":
@@ -175,8 +164,6 @@ class MockLLM:
             return LLMResult(content=json.dumps({"contradictions": []}, ensure_ascii=False))
         if agent == "COMPILATION":
             return LLMResult(content=f"# 编译视图（mock）\n\n基于主题「{user[:80]}」生成的 Wiki 页。\n")
-        if agent == "GLOBAL_QA":
-            return LLMResult(content=f"（mock 全局综合）关于「{user[:60]}」：库内现有相关内容如下……")
         if agent == "VERSION_DIFF":
             return LLMResult(content="（mock）v2 变更：摘要补充了实验细节，方法部分无实质变化。")
         if agent == "TRANSLATE":
@@ -186,11 +173,6 @@ class MockLLM:
 
 
 # ---------- mock helpers ----------
-
-def _extract_question(user: str) -> str:
-    m = re.search(r"QUESTION:\s*(.+)", user)
-    return (m.group(1).strip() if m else user.strip())[:120]
-
 
 def _mock_note(user: str) -> str:
     segs = re.findall(r"SEQ=(\S+?)\|SID=(\S+?)\|T=(.+?)(?:\n|$)", user)
@@ -249,29 +231,6 @@ def _mock_section(user: str) -> str:
         "open_questions": "1. （mock 待补充）",
     }.get(key, "（mock）")
     return label
-
-
-def _mock_citations(messages: list[dict]) -> list[dict]:
-    cits: list[dict] = []
-    for m in messages:
-        if m.get("role") == "tool" and m.get("name") == "search":
-            try:
-                for r in json.loads(m.get("content") or "[]")[:3]:
-                    cits.append({"segment_id": r["segment_id"], "source_id": r["source_id"], "quote": r["text"][:80]})
-            except json.JSONDecodeError:
-                pass
-        if cits:
-            break
-    return cits
-
-
-def _mock_qa_answer(messages: list[dict], user: str) -> str:
-    qz = _extract_question(user)
-    cits = _mock_citations(messages)
-    if not cits:
-        return f"关于「{qz}」：库中未检索到充分依据，暂无法回答。"
-    c = cits[0]
-    return f"关于「{qz}」：依据库内材料，相关原文为“{c['quote']}……”。（mock 回答，引用 {c['segment_id']}）"
 
 
 def _mock_names(user: str) -> list[str]:

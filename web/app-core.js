@@ -13,15 +13,6 @@ const fmtLoc = (loc) => {
     return Object.entries(o).map(([k, v]) => `${k}=${v}`).join(" ");
   } catch { return String(loc).slice(0, 40); }
 };
-function citeChip(c) {
-  if (c.note_id && c.section_id) {
-    return `<a class="cite" href="#/notes/${esc(c.note_id)}?section=${esc(c.section_id)}" title="${esc((c.quote || "").slice(0, 120))}">[笔记#${esc(String(c.section_id).slice(-6))}]</a>`;
-  }
-  const sid = c.source_id || "";
-  const seq = c.seq ?? (String(c.segment_id || "").split("-").pop() || "");
-  const tip = c.quote || c.text || "";
-  return `<a class="cite" href="#/sources/${esc(sid)}?seg=${esc(seq)}" title="${esc(tip.slice(0, 120))}">[${esc(String(sid).slice(4, 10))}#${esc(seq)}]</a>`;
-}
 
 const AUTO_LABELS = {
   overview: "概述", points: "核心要点", method: "方法与结构", results: "关键数据与结论",
@@ -253,7 +244,7 @@ function diffHtml(diffText) {
 
 /* ================= 路由 ================= */
 
-const TITLES = { radar: "每日雷达", sources: "来源", notes: "笔记", cats: "分类", qa: "问答", research: "深度研究", lint: "体检", settings: "设置" };
+const TITLES = { radar: "每日雷达", sources: "来源", notes: "笔记", cats: "分类", research: "深度研究", lint: "体检", settings: "设置" };
 
 async function route() {
   const hash = location.hash || "#/radar";
@@ -274,7 +265,6 @@ async function route() {
     else if (name === "notes" && !id) await viewNotes(new URLSearchParams(queryPart || ""));
     else if (name === "notes") await viewNote(id, new URLSearchParams(queryPart || ""));
     else if (name === "cats") await viewCats();
-    else if (name === "qa") await viewQA();
     else if (name === "research") await viewResearch();
     else if (name === "lint") await viewLint();
     else if (name === "settings") await viewSettings();

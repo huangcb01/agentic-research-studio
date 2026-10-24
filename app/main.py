@@ -97,13 +97,12 @@ def create_app() -> FastAPI:
             "is_primary": settings.is_primary,
         }
 
-    from app.api import admin, categories, digest, export, jobs, lint, notes, qa, research, sources
+    from app.api import admin, categories, digest, export, jobs, lint, notes, research, sources
     from app.api import compile as compile_api
 
     app.include_router(sources.router, prefix="/api/sources", tags=["sources"])
     app.include_router(notes.router, prefix="/api/notes", tags=["notes"])
     app.include_router(categories.router, prefix="/api/categories", tags=["categories"])
-    app.include_router(qa.router, prefix="/api/qa", tags=["qa"])
     app.include_router(digest.router, prefix="/api/digest", tags=["digest"])
     app.include_router(export.router, prefix="/api/export", tags=["export"])
     app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])

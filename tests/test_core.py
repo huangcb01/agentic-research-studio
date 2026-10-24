@@ -50,31 +50,6 @@ def test_mock_llm_note_writer():
     assert "[[@src:s1#5]]" in res.content
 
 
-def test_mock_llm_qa_loop():
-    llm = LLM("", "", "mock")
-    tools = [
-        {"type": "function", "function": {"name": "search", "parameters": {}}},
-        {"type": "function", "function": {"name": "answer", "parameters": {}}},
-    ]
-    msgs = [
-        {"role": "system", "content": "# agent: QA_AGENT"},
-        {"role": "user", "content": "QUESTION: 什么是强化学习？"},
-    ]
-    r1 = llm.chat(msgs, tools=tools)
-    assert r1.tool_calls and r1.tool_calls[0].name == "search"
-    msgs.append({"role": "assistant", "content": None, "tool_calls": r1.tool_calls})
-    msgs.append(
-        {
-            "role": "tool",
-            "name": "search",
-            "content": '[{"segment_id":"seg9","source_id":"s1","text":"强化学习是让智能体与环境交互"}]',
-        }
-    )
-    r2 = llm.chat(msgs, tools=tools)
-    assert r2.tool_calls and r2.tool_calls[0].name == "answer"
-    assert r2.tool_calls[0].args["citations"][0]["segment_id"] == "seg9"
-
-
 def test_hash_embedder_deterministic():
     e = HashEmbedder()
     a = e.embed(["大语言模型"])[0]

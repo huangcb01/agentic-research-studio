@@ -225,28 +225,6 @@ def test_highlights_roundtrip(client):
     assert client.post(f"/api/sources/{sid}/highlights", json={"seq": 99}).status_code == 404
 
 
-# ---------------- 全局问答 ----------------
-
-def test_global_qa_api(client):
-    _ingest("# G\n\n全局问答材料：归一化层的作用。\n".encode())
-    r = client.post("/api/qa/global", json={"question": "库里关于归一化有什么？"})
-    assert r.status_code == 200
-    body = r.text
-    assert "event: done" in body
-    msg = db.one("SELECT * FROM qa_messages WHERE role='assistant' ORDER BY ts DESC LIMIT 1")
-    assert msg and json.loads(msg["scope"]).get("global") is True
-    assert msg["content"]
-
-
-def test_global_agent_offline():
-    from app.qa import agent
-
-    _ingest("# G2\n\n另一份全局材料。\n".encode())
-    out = agent.global_ask("任意问题")
-    assert out["answer"]
-    assert any(s["name"].startswith("map:") for s in out["steps"])
-
-
 # ---------------- 推送 / 多源雷达 ----------------
 
 def test_push_noop_when_unconfigured():

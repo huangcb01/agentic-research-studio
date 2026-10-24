@@ -1,1 +1,1 @@
-"""Q&A agent: retrieval-as-tool, agent loop (SSE), citation verification, evidence panel."""
+"""混合检索（来源片段 / 笔记小节）：范围过滤、RRF 融合、重排。供 MCP / 雷达论文问答 / 深度研究共用。"""
