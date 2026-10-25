@@ -180,6 +180,7 @@ export function KbNotesPanel({
       <Pressable
         key={node.id}
         accessibilityRole="button"
+        accessibilityLabel={`${isOpen ? "收起" : "展开"}分类 ${node.name}`}
         onPress={() => toggle(node.id)}
         style={{
           flexDirection: "row",
@@ -187,16 +188,14 @@ export function KbNotesPanel({
           marginTop: 10,
           marginBottom: 6,
           marginLeft: depth * 14,
-          backgroundColor: c.surface2,
+          // 无三角指示：背景色区分状态（展开=surface2 抬起，收起=surface1 平）
+          backgroundColor: isOpen ? c.surface2 : c.surface1,
           borderRadius: 6,
           paddingVertical: 6,
           paddingHorizontal: 8,
           gap: 6,
         }}
       >
-        <Text style={{ color: c.foregroundMuted, fontSize: 12, width: 14, textAlign: "center" }}>
-          {isOpen ? "▾" : "▸"}
-        </Text>
         <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "700", flex: 1 }}>📁 {node.name}</Text>
         <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{count > 0 ? `${count} 篇` : "暂无笔记"}</Text>
       </Pressable>
@@ -222,10 +221,14 @@ export function KbNotesPanel({
     const files = n.files ?? [];
     const isCollapsed = !expanded[n.id]; // 默认收起
     return (
-      <View
+      // 整卡点击=展开/收起文件（无三角指示，背景色区分状态）；点标题=主界面打开笔记
+      <Pressable
         key={n.id}
+        accessibilityRole="button"
+        accessibilityLabel={`${isCollapsed ? "展开" : "收起"} ${n.title || n.id} 的文件列表`}
+        onPress={() => toggle(n.id)}
         style={{
-          backgroundColor: c.surface1,
+          backgroundColor: isCollapsed ? c.surface1 : c.surface2,
           borderRadius: 8,
           marginBottom: 6,
           borderWidth: 1,
@@ -233,26 +236,21 @@ export function KbNotesPanel({
           overflow: "hidden",
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", padding: 10, gap: 4 }}>
+        <View style={{ padding: 10, gap: 2 }}>
           <Pressable
             accessibilityRole="button"
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            onPress={() => toggle(n.id)}
+            accessibilityLabel={`打开笔记 ${n.title || n.id}`}
+            onPress={() => openNote(n)}
           >
-            <Text style={{ color: c.foregroundMuted, fontSize: 13, width: 16, textAlign: "center" }}>
-              {isCollapsed ? "▸" : "▾"}
-            </Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" style={{ flex: 1 }} onPress={() => openNote(n)}>
             <Text style={{ color: c.foreground, fontSize: 15, fontWeight: "600" }} numberOfLines={2}>
               {n.title || n.id}
             </Text>
-            <Text style={{ color: c.foregroundMuted, fontSize: 13, marginTop: 3 }}>
-              {n.updated_at ? `更新于 ${String(n.updated_at).slice(0, 16).replace("T", " ")} UTC` : ""}
-              {n.source_ids?.length ? ` · ${n.source_ids.length} 个来源` : ""}
-              {files.length ? ` · ${files.length} 个文件` : ""}
-            </Text>
           </Pressable>
+          <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>
+            {n.updated_at ? `更新于 ${String(n.updated_at).slice(0, 16).replace("T", " ")} UTC` : ""}
+            {n.source_ids?.length ? ` · ${n.source_ids.length} 个来源` : ""}
+            {files.length ? ` · ${files.length} 个文件` : ""}
+          </Text>
         </View>
         {!isCollapsed && files.length > 0 && (
           <View
@@ -273,7 +271,7 @@ export function KbNotesPanel({
                   alignItems: "center",
                   paddingVertical: 4,
                   paddingHorizontal: 10,
-                  paddingLeft: 34,
+                  paddingLeft: 12,
                   gap: 6,
                 }}
               >
@@ -293,7 +291,7 @@ export function KbNotesPanel({
             ))}
           </View>
         )}
-      </View>
+      </Pressable>
     );
   };
 
