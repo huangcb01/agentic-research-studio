@@ -2,7 +2,7 @@
  *  激活 section 与选中笔记经 useTabState 持久化。section 常驻挂载（display 切换）：
  *  切换零延迟，且雷达问答/入库中、编辑草稿等状态不丢。 */
 import { useTabState, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { z } from "zod";
 import { KbCatsPanel } from "./kb-cats";
 import { KbLintPanel } from "./kb-lint";
@@ -51,11 +51,17 @@ export function KbExplorerPanel(props: PluginWorkspacePanelProps) {
 
   return (
     <View style={{ flex: 1, backgroundColor: c.surface0 }}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={{ paddingTop: 8, paddingHorizontal: 8, paddingBottom: 6 }}
-        contentContainerStyle={{ gap: 4 }}
+      {/* 标签自动换行：宽度不够时折到下一行（不用横向 ScrollView：
+          它会把高度撑满且超出的标签够不着） */}
+      <View
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: 4,
+          paddingTop: 8,
+          paddingHorizontal: 8,
+          paddingBottom: 6,
+        }}
       >
         {SECTIONS.map(([key, label]) => (
           <Pressable
@@ -67,7 +73,7 @@ export function KbExplorerPanel(props: PluginWorkspacePanelProps) {
             <Text style={chipText(state.section === key)}>{label}</Text>
           </Pressable>
         ))}
-      </ScrollView>
+      </View>
       <View style={{ flex: 1, display: state.section === "radar" ? "flex" : "none" }}>
         <KbRadarPanel {...props} />
       </View>
