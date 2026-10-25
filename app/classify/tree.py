@@ -143,8 +143,9 @@ def on_ingest(source_id: str, note_id: str) -> str | None:
 
 
 def move_item(item_kind: str, item_id: str, from_cat: str, to_cat: str) -> None:
-    if from_cat:
-        db.x("DELETE FROM category_items WHERE category_id=? AND item_kind=? AND item_id=?", (from_cat, item_kind, item_id))
+    # 一条 item 只属于一个分类：无条件清掉它的全部旧行（from_cat 可能未知，
+    # 只按 from_cat 删会留下跨分类重复行 → merge 时撞 UNIQUE 约束）
+    db.x("DELETE FROM category_items WHERE item_kind=? AND item_id=?", (item_kind, item_id))
     db.x(
         "INSERT OR REPLACE INTO category_items(category_id, item_kind, item_id, score, origin) VALUES (?,?,?,?, 'user')",
         (to_cat, item_kind, item_id, 1.0),

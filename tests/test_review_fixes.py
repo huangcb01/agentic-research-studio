@@ -203,6 +203,33 @@ def test_category_merge_and_move_block_cycles(client):
     assert r.status_code == 200, r.text
 
 
+def test_category_move_without_from_cat_leaves_no_duplicate(client):
+    """不带 from_cat 的移动（API 允许省略）不能留下跨分类重复行；
+    随后的 merge 也不能因 UNIQUE(category_id, item_kind, item_id) 崩溃。"""
+    from app.ingest import pipeline
+
+    prepared = pipeline.prepare(b"# dup test\n\nbody.\n", "dup.md")
+    out = pipeline.run_ingest(prepared["source_id"], prepared["parsed"])
+    sid, nid = out["source_id"], out["note_id"]
+    old = client.post("/api/categories", json={"name": "旧分类"}).json()["id"]
+    new = client.post("/api/categories", json={"name": "新分类"}).json()["id"]
+    # 入库时笔记可能已带自动分类行；用户移动时只给 to_cat（API 允许省 from_cat）
+    assert client.post(
+        "/api/categories/items/move", json={"item_kind": "note", "item_id": nid, "to_cat": old}
+    ).status_code == 200
+    assert client.post(
+        "/api/categories/items/move", json={"item_kind": "note", "item_id": nid, "to_cat": new}
+    ).status_code == 200
+    from app.core import db
+
+    rows = db.q(
+        "SELECT category_id FROM category_items WHERE item_kind='note' AND item_id=?", (nid,)
+    )
+    assert len(rows) == 1 and rows[0]["category_id"] == new, "移动后只应剩目标分类一行"
+    # merge 旧分类 → 新分类：不崩、幂等
+    assert client.post(f"/api/categories/{old}/merge", json={"into": new}).status_code == 200
+
+
 # ---------------- P2-10 / P2-11 向量删除 ----------------
 
 
