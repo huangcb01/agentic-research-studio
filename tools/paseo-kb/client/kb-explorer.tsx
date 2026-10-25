@@ -1,12 +1,13 @@
 /** 知识库统一面板（右侧边栏 / Explorer / 标签页）：8 个 section 切换。
- *  激活 section 与选中笔记经 useTabState 持久化。section 常驻挂载（display 切换）：
- *  切换零延迟，且雷达问答/入库中、编辑草稿等状态不丢。 */
+ *  激活 section 经 useTabState 持久化。section 常驻挂载（display 切换）：
+ *  切换零延迟，且雷达问答/入库中、编辑草稿等状态不丢。
+ *  笔记详情不在面板内：onOpenNote 打开主界面全屏（内置 Markdown 预览）。 */
 import { useTabState, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Pressable, Text, View } from "react-native";
 import { z } from "zod";
 import { KbCatsPanel } from "./kb-cats";
 import { KbLintPanel } from "./kb-lint";
-import { KbNotesPanel } from "./kb-notes";
+import { type OpenNoteFn, KbNotesPanel } from "./kb-notes";
 import { KbPanel } from "./kb-panel";
 import { KbRadarPanel } from "./kb-radar";
 import { KbResearchPanel } from "./kb-research";
@@ -26,11 +27,10 @@ const SECTIONS = [
 
 const schema = z.object({
   section: z.enum(["radar", "sources", "notes", "cats", "research", "lint", "settings", "dash"]).default("radar"),
-  sel: z.string().nullable().default(null),
 });
-const initial = { section: "radar" as const, sel: null as string | null };
+const initial = { section: "radar" as const };
 
-export function KbExplorerPanel(props: PluginWorkspacePanelProps) {
+export function KbExplorerPanel(props: PluginWorkspacePanelProps & { onOpenNote: OpenNoteFn }) {
   const { theme, tab } = props;
   const c = theme.colors;
   const [state, setState] = useTabState(tab, schema, initial);
@@ -68,7 +68,7 @@ export function KbExplorerPanel(props: PluginWorkspacePanelProps) {
             key={key}
             accessibilityRole="button"
             style={chip(state.section === key)}
-            onPress={() => setState({ ...state, section: key, sel: null })}
+            onPress={() => setState({ ...state, section: key })}
           >
             <Text style={chipText(state.section === key)}>{label}</Text>
           </Pressable>
@@ -81,16 +81,13 @@ export function KbExplorerPanel(props: PluginWorkspacePanelProps) {
         <KbSourcesPanel {...props} />
       </View>
       <View style={{ flex: 1, display: state.section === "notes" ? "flex" : "none" }}>
-        <KbNotesPanel {...props} sel={state.sel} onSelect={(sel) => setState({ ...state, sel })} />
+        <KbNotesPanel {...props} />
       </View>
       <View style={{ flex: 1, display: state.section === "cats" ? "flex" : "none" }}>
         <KbCatsPanel {...props} />
       </View>
       <View style={{ flex: 1, display: state.section === "research" ? "flex" : "none" }}>
-        <KbResearchPanel
-          {...props}
-          onOpenNote={(id) => setState({ ...state, section: "notes", sel: id })}
-        />
+        <KbResearchPanel {...props} />
       </View>
       <View style={{ flex: 1, display: state.section === "lint" ? "flex" : "none" }}>
         <KbLintPanel {...props} />
