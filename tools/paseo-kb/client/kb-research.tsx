@@ -22,7 +22,7 @@ export function KbResearchPanel({
   layout,
   workspaceId,
   onOpenNote,
-}: PluginWorkspacePanelProps & { onOpenNote(noteId: string, title?: string, repo?: string): void }) {
+}: PluginWorkspacePanelProps & { onOpenNote(noteId: string, title?: string): void }) {
   const toast = useToast();
   const repo = useWorkspace(workspaceId, (w) => (w ? w.projectRootPath : null));
   const api = useKbApi(repo);
@@ -122,7 +122,7 @@ export function KbResearchPanel({
             {r.note_id && r.status === "done" && (
               <Pressable
                 accessibilityRole="button"
-                onPress={() => onOpenNote(String(r.note_id), r.question, repo ?? undefined)}
+                onPress={() => onOpenNote(String(r.note_id), r.question)}
                 style={chipBtn(c)}
               >
                 <Text style={chipText(c)}>研究笔记 ↗</Text>

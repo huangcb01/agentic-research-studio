@@ -1,5 +1,5 @@
 /** 知识库笔记面板（侧边栏）：分类树（可折叠）+ 新建笔记。
- *  点击笔记不再在侧边栏内展开内容——改为主界面全屏（kb-note 屏幕）经内置 Markdown 预览打开。 */
+ *  点击笔记不再在侧边栏内展开内容——改为在当前工作区新建「知识库笔记」标签页，经内置 Markdown 预览打开。 */
 import { useQuery } from "@tanstack/react-query";
 import {
   openExternalUrl,
@@ -13,8 +13,8 @@ import { Pressable, ScrollView, Text, View } from "react-native";
 import { kbNotes } from "../shared/kb";
 import { card, chipBtn, chipText, inputStyle, muted, useKbApi } from "./kb-ui";
 
-/** 侧边栏点击笔记 → 主界面全屏（屏幕标题=笔记标题；repo 供屏幕端调 API） */
-export type OpenNoteFn = (noteId: string, title?: string, repo?: string) => void;
+/** 侧边栏点击笔记 → 在当前工作区打开「知识库笔记」标签页（标签页内解析 repo） */
+export type OpenNoteFn = (noteId: string, title?: string) => void;
 
 interface FileRow {
   name: string;
@@ -76,7 +76,7 @@ export function KbNotesPanel({
   const toast = useToast();
   const repo = useWorkspace(workspaceId, (w) => (w ? w.projectRootPath : null));
   const api = useKbApi(repo);
-  const openNote = (n: NoteRow) => onOpenNote(n.id, n.title, repo ?? undefined);
+  const openNote = (n: NoteRow) => onOpenNote(n.id, n.title);
 
   const q = useQuery({
     queryKey: ["kb-notes", repo],
@@ -137,7 +137,7 @@ export function KbNotesPanel({
       setNewTitle("");
       setPickSrc({});
       void q.refetch();
-      onOpenNote(r.note_id, title, repo ?? undefined);
+      onOpenNote(r.note_id, title);
     } catch (e) {
       toast.error((e as Error).message);
     }

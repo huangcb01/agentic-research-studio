@@ -1,13 +1,14 @@
-/** 知识库笔记详情（主界面全屏）：侧边栏点击笔记后，经 Paseo 内置 Markdown 预览在这里打开。
- *  内容渲染用宿主 Markdown 组件（Paseo 内置预览的呈现：主题/选中/链接行为）。
- *  保留原侧边栏详情的全部能力：面板内编辑 / 改分类 / 加来源 / 全文+单节重写（diff 审批）/ 版本历史。
- *  打开参数（均为字符串，经屏幕 URL 传递）：id=笔记 ID（必填）、repo=KB 仓库根（必填）、title=屏标题（可选）。 */
+/** 知识库笔记标签页（当前工作区标签栏里的一个 tab）：
+ *  侧边栏点击笔记 → requestNote() + openPanel("kb-note") 打开/聚焦本标签，内容经内置 Markdown 预览渲染。
+ *  保留全部能力：面板内编辑 / 改分类 / 加来源 / 全文+单节重写（diff 审批）/ 版本历史。
+ *  repo 从本标签所在工作区解析（工作区必须是知识库仓库）。 */
 import { useQuery } from "@tanstack/react-query";
-import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
+import { useRpc, useWorkspace, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { kbNote } from "../shared/kb";
+import { useNoteRequest } from "./kb-note-store";
 import { card, chipBtn, chipText, inputStyle, muted, sectionTitle, useKbApi } from "./kb-ui";
 
 interface CatNode {
@@ -44,24 +45,48 @@ function parseRawMd(md: string): { autoKeys: string[]; frontmatter: Record<strin
   return { autoKeys, frontmatter };
 }
 
-export function KbNoteScreen({ theme, layout, params }: PluginScreenProps) {
-  const noteId = params.id;
-  const repo = params.repo;
+export function KbNotePanel(props: PluginWorkspacePanelProps) {
+  const { theme, workspaceId } = props;
+  const req = useNoteRequest();
+  const repo = useWorkspace(workspaceId, (w) => (w ? w.projectRootPath : null));
+  const c = theme.colors;
+  const pad = props.layout.compact ? 10 : 12;
+
+  if (!req) {
+    return (
+      <View style={{ flex: 1, padding: pad, backgroundColor: c.surface0, alignItems: "center", justifyContent: "center" }}>
+        <Text style={{ color: c.foregroundMuted, fontSize: 15, textAlign: "center" }}>
+          在「知识库」面板里点击笔记，
+          {"\n"}会在这里以 Markdown 预览打开。
+        </Text>
+      </View>
+    );
+  }
+  // key=nonce：切换到另一篇笔记时整体重置（编辑草稿/展开状态不串）
+  return <KbNoteBody key={req.nonce} {...props} noteId={req.id} repo={repo} />;
+}
+
+function KbNoteBody({
+  theme,
+  layout,
+  noteId,
+  repo,
+}: PluginWorkspacePanelProps & { noteId: string; repo: string | null }) {
   const noteRpc = useRpc(kbNote);
   const toast = useToast();
-  const api = useKbApi(repo || null);
+  const api = useKbApi(repo);
 
   const d = useQuery({
     queryKey: ["kb-note", repo, noteId],
-    queryFn: () => noteRpc({ repo: repo as string, noteId: noteId as string }),
-    enabled: !!repo && !!noteId,
+    queryFn: () => noteRpc({ repo: repo as string, noteId }),
+    enabled: !!repo,
     staleTime: 0,
   });
   // raw md（含 frontmatter 与 auto 标记）：编辑/重写/版本用
   const rawQ = useQuery({
     queryKey: ["kb-note-raw", repo, noteId],
     queryFn: () => api(`/api/notes/${encodeURIComponent(noteId)}`) as Promise<{ md: string }>,
-    enabled: !!repo && !!noteId,
+    enabled: !!repo,
     staleTime: 0,
   });
   const catsQ = useQuery({
@@ -90,7 +115,7 @@ export function KbNoteScreen({ theme, layout, params }: PluginScreenProps) {
       api(`/api/notes/${encodeURIComponent(noteId)}/versions`) as Promise<{
         versions: Array<{ rev: number; ts?: string; actor?: string; note?: string }>;
       }>,
-    enabled: !!repo && !!noteId && versionsOpen,
+    enabled: !!repo && versionsOpen,
     staleTime: 30_000,
   });
   const [viewRev, setViewRev] = useState<number | null>(null);
@@ -98,7 +123,7 @@ export function KbNoteScreen({ theme, layout, params }: PluginScreenProps) {
     queryKey: ["kb-note-rev", repo, noteId, viewRev],
     queryFn: () =>
       api(`/api/notes/${encodeURIComponent(noteId)}/versions/${viewRev}`) as Promise<{ md?: string }>,
-    enabled: !!repo && !!noteId && viewRev != null,
+    enabled: !!repo && viewRev != null,
     staleTime: 300_000,
   });
 
@@ -125,10 +150,12 @@ export function KbNoteScreen({ theme, layout, params }: PluginScreenProps) {
   const n = d.data as { note_id: string; title: string; relpath: string; md: string } | undefined;
   const editorLink = n ? `**[在 Paseo 编辑器打开 ${n.relpath}](${n.relpath})**` : "";
 
-  if (!repo || !noteId) {
+  if (!repo) {
     return (
       <View style={{ flex: 1, padding: pad, backgroundColor: c.surface0, alignItems: "center", justifyContent: "center" }}>
-        <Text style={{ color: c.statusDanger, fontSize: 15 }}>缺少打开参数（repo / noteId），请从知识库面板点击笔记进入。</Text>
+        <Text style={{ color: c.statusDanger, fontSize: 15 }}>
+          当前工作区不是知识库仓库（缺 app/mcp.py），无法打开笔记。
+        </Text>
       </View>
     );
   }
@@ -234,7 +261,12 @@ export function KbNoteScreen({ theme, layout, params }: PluginScreenProps) {
 
   return (
     <ScrollView style={{ flex: 1, padding: pad, backgroundColor: c.surface0 }}>
-      {/* 操作行（标题在屏幕头部，不再重复） */}
+      {/* 笔记标题（标签头是固定的「知识库笔记」，笔记名显示在内容里） */}
+      <Text style={{ color: c.foreground, fontSize: 18, fontWeight: "700", marginBottom: 8 }} numberOfLines={2}>
+        {n.title}
+      </Text>
+
+      {/* 操作行 */}
       <View style={{ flexDirection: "row", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
         <Pressable
           accessibilityRole="button"

@@ -1,7 +1,7 @@
 /** 知识库统一面板（右侧边栏 / Explorer / 标签页）：8 个 section 切换。
  *  激活 section 经 useTabState 持久化。section 常驻挂载（display 切换）：
  *  切换零延迟，且雷达问答/入库中、编辑草稿等状态不丢。
- *  笔记详情不在面板内：onOpenNote 打开主界面全屏（内置 Markdown 预览）。 */
+ *  笔记详情不在面板内：onOpenNote 打开当前工作区的「知识库笔记」标签页（内置 Markdown 预览）。 */
 import { useTabState, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Pressable, Text, View } from "react-native";
 import { z } from "zod";
