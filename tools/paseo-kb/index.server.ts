@@ -1,8 +1,11 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerHook } from "./server/hook";
 import {
+  api,
+  exportFile,
   feedback,
   ingest,
+  ingestPath,
   jobs,
   note,
   notes,
@@ -10,10 +13,14 @@ import {
   radar,
   search,
   snapshot,
+  webBaseRpc,
 } from "./server/kb";
 import {
+  kbApi,
+  kbExportFile,
   kbFeedback,
   kbIngest,
+  kbIngestPath,
   kbJobs,
   kbNote,
   kbNotes,
@@ -21,6 +28,7 @@ import {
   kbRadar,
   kbSearch,
   kbSnapshot,
+  kbWebBase,
 } from "./shared/kb";
 
 export default function contribute(server: PluginServerContext) {
@@ -38,5 +46,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(kbNotes, notes);
   server.handle(kbNote, note);
   server.handle(kbJobs, jobs);
+  // ⑤ Web 功能迁入面板：通用 API 透传 + 文件入库 + 导出 + webBase
+  server.handle(kbApi, api);
+  server.handle(kbIngestPath, ingestPath);
+  server.handle(kbExportFile, exportFile);
+  server.handle(kbWebBase, webBaseRpc);
   return () => {};
 }

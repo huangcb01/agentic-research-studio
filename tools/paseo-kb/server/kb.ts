@@ -1,12 +1,16 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import {
+  kbApi,
+  kbExportFile,
   kbFeedback,
   kbIngest,
+  kbIngestPath,
   kbJobs,
   kbNote,
   kbNotes,
@@ -14,6 +18,7 @@ import {
   kbRadar,
   kbSearch,
   kbSnapshot,
+  kbWebBase,
 } from "../shared/kb";
 
 const MARKER = "app/mcp.py";
@@ -88,7 +93,7 @@ const runKbstat = (repo: string, args: string[]) => runKb(repo, args, 20_000, "a
 
 const API_TIMEOUT_MS = 2_500;
 
-async function kbApi(root: string, path: string): Promise<unknown | null> {
+async function httpGet(root: string, path: string): Promise<unknown | null> {
   const env = readKbEnv(root);
   const base = `http://127.0.0.1:${env.port ?? 8000}`;
   const ctrl = new AbortController();
@@ -118,11 +123,11 @@ async function snapshotViaApi(root: string): Promise<z.input<typeof kbSnapshot.o
   const port = env.port ?? 8000;
   try {
     const [health, stats, digestRes, jobsRes, eventsRes] = await Promise.all([
-      kbApi(root, "/healthz"),
-      kbApi(root, "/api/admin/stats"),
-      kbApi(root, "/api/digest/latest?limit=10"),
-      kbApi(root, "/api/jobs?limit=10"),
-      kbApi(root, "/api/admin/events?limit=20"),
+      httpGet(root, "/healthz"),
+      httpGet(root, "/api/admin/stats"),
+      httpGet(root, "/api/digest/latest?limit=10"),
+      httpGet(root, "/api/jobs?limit=10"),
+      httpGet(root, "/api/admin/events?limit=20"),
     ]);
     if (!health || !stats || !digestRes || !jobsRes || !eventsRes) return null;
     const h = health as Record<string, unknown>;
@@ -197,7 +202,13 @@ export async function search({ query }: RpcInput<typeof kbSearch>, context: Plug
   if (!repo) return { items: [] };
   if (!query.trim()) return { items: [] };
   const base = webBase(repo);
-  const [notesRes, sourcesRes] = await Promise.allSettled([
+  // 笔记项 URL 指向笔记本体的裸文件（Web 已移除；系统浏览器可读 md 文本）
+  const notesRes = (await httpGet(repo, "/api/notes?limit=200")) as
+    | { notes?: Array<{ id?: string; md_path?: string }> }
+    | null;
+  const mdPathOf = new Map<string, string>();
+  for (const n of notesRes?.notes ?? []) mdPathOf.set(String(n.id), String(n.md_path ?? ""));
+  const [notesSearchRes, sourcesRes] = await Promise.allSettled([
     runKbstat(repo, ["search", "--kind", "notes", "--q", query, "--k", "5"]),
     runKbstat(repo, ["search", "--kind", "sources", "--q", query, "--k", "5"]),
   ]);
@@ -210,14 +221,18 @@ export async function search({ query }: RpcInput<typeof kbSearch>, context: Plug
     text: string;
     resourceType: string;
   }> = [];
-  if (notesRes.status === "fulfilled") {
-    for (const it of (notesRes.value as { items: Array<Record<string, unknown>> }).items ?? []) {
+  if (notesSearchRes.status === "fulfilled") {
+    for (const it of (notesSearchRes.value as { items: Array<Record<string, unknown>> }).items ?? []) {
+      // /api/notes/file 要 notes 目录内的相对路径（md_path 带 notes/ 前缀，剥掉）
+      const mdPath = (mdPathOf.get(String(it.id)) ?? "").replace(/^notes\//, "");
       items.push({
         id: String(it.id),
         identifier: `note:${String(it.id)}`,
         title: String(it.title || it.id),
         subtitle: "知识库笔记",
-        url: `${base}/#/notes/${encodeURIComponent(String(it.id))}`,
+        url: mdPath
+          ? `${base}/api/notes/file?path=${encodeURIComponent(mdPath)}`
+          : `${base}/api/notes/${encodeURIComponent(String(it.id))}`,
         text: String(it.text || ""),
         resourceType: "note",
       });
@@ -249,7 +264,7 @@ function requireKbRepo(repo: string): string {
 
 export async function radar({ repo }: RpcInput<typeof kbRadar>) {
   const root = requireKbRepo(repo);
-  const res = await kbApi(root, "/api/digest/latest?limit=30");
+  const res = await httpGet(root, "/api/digest/latest?limit=30");
   if (res) {
     const r = res as { run?: unknown; items?: unknown[] };
     return {
@@ -286,8 +301,8 @@ export async function notes({ repo }: RpcInput<typeof kbNotes>) {
   const root = requireKbRepo(repo);
   // 笔记 + 分类树并行取（面板按分类树分组；分类树仅 API 热态有，回退模式缺省）
   const [res, catsRes] = await Promise.all([
-    kbApi(root, "/api/notes?limit=200"),
-    kbApi(root, "/api/categories/tree"),
+    httpGet(root, "/api/notes?limit=200"),
+    httpGet(root, "/api/categories/tree"),
   ]);
   const data = (res
     ? (res as z.input<typeof kbNotes.output>)
@@ -338,7 +353,7 @@ function noteFromApi(root: string, res: unknown, noteId: string): {
 
 export async function note({ repo, noteId }: RpcInput<typeof kbNote>) {
   const root = requireKbRepo(repo);
-  const res = await kbApi(root, `/api/notes/${encodeURIComponent(noteId)}`);
+  const res = await httpGet(root, `/api/notes/${encodeURIComponent(noteId)}`);
   const base = res
     ? noteFromApi(root, res, noteId)
     : ((await runKb(root, ["note", noteId], 30_000)) as {
@@ -348,13 +363,13 @@ export async function note({ repo, noteId }: RpcInput<typeof kbNote>) {
         md: string;
       });
   const md = await renderCites(root, base.md);
-  return { ...base, md, web_url: `${webBase(root)}/#/notes/${encodeURIComponent(noteId)}` };
+  return { ...base, md };
 }
 
 // ---------------- 行内引用锚点 → 编号引文 ----------------
-// 笔记 AI 区块含行内锚点 [[@src:SID#SEQ]]（指向来源片段；Web 前端渲染为可点击引用链接）。
+// 笔记 AI 区块含行内锚点 [[@src:SID#SEQ]]（指向来源片段；旧版 Web 前端渲染为可点击引用链接）。
 // 宿主 Markdown 组件不认识该语法，这里做展示层转换：行内变 [1] [2] …，
-// 文末追加「引文」列表（来源标题 + 段号，可点击跳 Web 来源对应段）。仅展示，不改盘上文件。
+// 文末追加「引文」列表（来源标题 + 段号，纯文本——Web 已移除，不再给链接）。仅展示，不改盘上文件。
 
 const ANCHOR_RE = /\[\[@src:([A-Za-z0-9_\-]+)#(\d+)\]\]/g;
 
@@ -373,25 +388,137 @@ async function renderCites(root: string, md: string): Promise<string> {
   for (const { sid, seq } of seen) {
     out = out.split(`[[@src:${sid}#${seq}]]`).join(`[${num.get(`${sid}#${seq}`)}]`);
   }
-  const base = webBase(root);
   const titleOf = new Map<string, string>();
   for (const sid of [...new Set(seen.map((a) => a.sid))]) {
-    const r = (await kbApi(root, `/api/sources/${encodeURIComponent(sid)}`)) as { title?: string } | null;
+    const r = (await httpGet(root, `/api/sources/${encodeURIComponent(sid)}`)) as { title?: string } | null;
     const t = r?.title || sid;
     titleOf.set(sid, t.length > 40 ? `${t.slice(0, 40)}…` : t);
   }
   const refs = seen
-    .map(
-      (a, i) =>
-        `${i + 1}. [${titleOf.get(a.sid) ?? a.sid} · 段 ${a.seq}](${base}/#/sources/${a.sid}?seg=${a.seq})`,
-    )
+    .map((a, i) => `${i + 1}. ${titleOf.get(a.sid) ?? a.sid} · 段 ${a.seq}`)
     .join("\n");
   return `${out.trimEnd()}\n\n**引文**\n${refs}\n`;
 }
 
 export async function jobs({ repo }: RpcInput<typeof kbJobs>) {
   const root = requireKbRepo(repo);
-  const res = await kbApi(root, "/api/jobs?limit=5");
+  const res = await httpGet(root, "/api/jobs?limit=5");
   if (res) return res as z.input<typeof kbJobs.output>;
   return (await runKb(root, ["jobs"], 15_000)) as z.input<typeof kbJobs.output>;
+}
+
+// ---------------- RPC：通用 API 透传 / 文件入库 / 导出 ----------------
+// Web 功能迁入面板的数据通道：panel 组件经 kb.api 直打 /api/*。
+// 本机 KB_AUTH_ENABLED=false（bind 127.0.0.1）故无需鉴权头；若将来对端
+// 开启 auth，面板写操作会 401（读同理），届时再补密码派生 token。
+
+export async function api({ repo, path, method, body }: RpcInput<typeof kbApi>) {
+  const root = requireKbRepo(repo);
+  const env = readKbEnv(root);
+  const base = `http://127.0.0.1:${env.port ?? 8000}`;
+  // 长任务（regenerate / add-source / recluster 等走 LLM）放宽到 3 分钟
+  const timeoutMs = method === "GET" ? 10_000 : 180_000;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      signal: ctrl.signal,
+      headers: body ? { "content-type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let data: unknown = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = text;
+    }
+    if (!res.ok) {
+      const detail =
+        data && typeof data === "object" && "detail" in (data as Record<string, unknown>)
+          ? String((data as Record<string, unknown>).detail)
+          : `HTTP ${res.status}`;
+      throw new Error(detail);
+    }
+    return { status: res.status, data };
+  } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") {
+      throw new Error(`请求超时（${Math.round(timeoutMs / 1000)}s）`);
+    }
+    if (e instanceof Error && !(e.message && e.message !== "fetch failed")) {
+      throw e; // 上面已构造的业务错误原样抛
+    }
+    throw new Error(`KB 服务不可达（127.0.0.1:${env.port ?? 8000}）：请确认服务在运行`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Web 服务可达地址（面板内打开 PDF 原件 / 附件走系统浏览器用）。 */
+export async function webBaseRpc({ repo }: RpcInput<typeof kbWebBase>) {
+  const root = requireKbRepo(repo);
+  return { base: webBase(root) };
+}
+
+/** 本地文件路径入库：面板无文件选择器，用户给路径，server 端读文件 multipart 上传。 */
+export async function ingestPath({ repo, path }: RpcInput<typeof kbIngestPath>) {
+  const root = requireKbRepo(repo);
+  const env = readKbEnv(root);
+  if (!env.writable || !env.token) {
+    throw new Error("写操作已关闭：请在 KB 仓库 .env 设置 KB_MCP_WRITABLE=1 与 KB_MCP_TOKEN");
+  }
+  const abs = isAbsolute(path) ? path : join(root, path);
+  if (!existsSync(abs) || !statSync(abs).isFile()) throw new Error(`文件不存在：${abs}`);
+  const size = statSync(abs).size;
+  if (size > 100 * 1024 * 1024) throw new Error("文件过大（上限 100MB）");
+  const buf = readFileSync(abs);
+  const fd = new FormData();
+  // 旧 TS lib 的 BlobPart 不含 ArrayBuffer 视图：按运行时（undici 接受 Buffer/Uint8Array）强转
+  const blob = new Blob([new Uint8Array(buf) as unknown as Blob]);
+  (fd.append as (key: string, value: Blob, filename?: string) => void)("file", blob, basename(abs));
+  const base = `http://127.0.0.1:${env.port ?? 8000}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 300_000);
+  let res: Response;
+  try {
+    res = await fetch(`${base}/api/sources/upload`, { method: "POST", body: fd, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok) {
+    throw new Error(
+      data && typeof data.detail === "string" ? data.detail : `上传失败（HTTP ${res.status}）`,
+    );
+  }
+  return (data ?? {}) as z.input<typeof kbIngestPath.output>;
+}
+
+/** 导出：server 端请求 /api/export/*，blob 落临时文件返回路径（面板无下载语义）。 */
+export async function exportFile({ repo, what, scope }: RpcInput<typeof kbExportFile>) {
+  const root = requireKbRepo(repo);
+  const env = readKbEnv(root);
+  const base = `http://127.0.0.1:${env.port ?? 8000}`;
+  const isBib = what === "bib";
+  const url =
+    base + (isBib ? "/api/export/bib" : what === "notes" ? "/api/export/notes" : "/api/export/backup");
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 300_000);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: isBib ? "POST" : "GET",
+      headers: isBib ? { "content-type": "application/json" } : undefined,
+      body: isBib ? JSON.stringify(scope ?? {}) : undefined,
+      signal: ctrl.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) throw new Error(`导出失败（HTTP ${res.status}）`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const out = join(tmpdir(), `kb-export-${Date.now()}.${isBib ? "bib" : "zip"}`);
+  writeFileSync(out, buf);
+  return { file_path: out, size: buf.length };
 }

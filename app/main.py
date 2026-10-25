@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app import __version__
@@ -69,19 +67,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-class NoCacheStaticMiddleware(BaseHTTPMiddleware):
-    """本地 JS/CSS 每次强制重验证：改动立即生效，避免旧缓存让页面停在旧 UI。"""
-
-    async def dispatch(self, request, call_next):
-        resp = await call_next(request)
-        if request.url.path.endswith((".js", ".css")):
-            resp.headers["Cache-Control"] = "no-cache"
-        return resp
-
-
 def create_app() -> FastAPI:
     app = FastAPI(title="Agentic Knowledge Base", version=__version__, lifespan=lifespan)
-    app.add_middleware(NoCacheStaticMiddleware)
     app.add_middleware(AuthMiddleware)
 
     @app.get("/healthz")
@@ -110,10 +97,6 @@ def create_app() -> FastAPI:
     app.include_router(lint.router, prefix="/api/lint", tags=["lint"])
     app.include_router(research.router, prefix="/api/research", tags=["research"])
     app.include_router(compile_api.router, prefix="/api/compile", tags=["compile"])
-
-    web_dir = Path(__file__).resolve().parent.parent / "web"
-    if web_dir.exists():
-        app.mount("/", StaticFiles(directory=str(web_dir), html=True), name="web")
     return app
 
 

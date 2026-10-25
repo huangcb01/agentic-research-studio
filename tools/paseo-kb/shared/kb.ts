@@ -119,7 +119,6 @@ export const kbNote = defineRpc({
     title: z.string(),
     relpath: z.string(),
     md: z.string(),
-    web_url: z.string(),
   }),
 });
 
@@ -127,4 +126,56 @@ export const kbJobs = defineRpc({
   name: "kb.jobs",
   input: z.object({ repo: z.string() }),
   output: z.object({ jobs: z.array(z.record(z.string(), z.unknown())) }),
+});
+
+// ---------------- 通用 API 透传（Web 功能迁移到面板的数据通道） ----------------
+// 插件热态依赖本机 KB 服务（:KB_PORT）。panel 组件经此直打 /api/*，
+// 免为每个端点写单独 RPC。守卫：path 必须以 /api/ 开头（base 固定 127.0.0.1）。
+
+export const kbApi = defineRpc({
+  name: "kb.api",
+  input: z.object({
+    repo: z.string(),
+    path: z.string().startsWith("/api/"),
+    method: z.enum(["GET", "POST", "PUT", "DELETE"]).default("GET"),
+    body: z.record(z.string(), z.unknown()).optional(),
+  }),
+  output: z.object({
+    status: z.number(),
+    data: z.unknown(),
+  }),
+});
+
+// 本地文件路径入库（面板无文件选择器：用户给路径，server 端读文件 multipart 上传）
+export const kbIngestPath = defineRpc({
+  name: "kb.ingest_path",
+  input: z.object({ repo: z.string(), path: z.string() }),
+  output: z.object({
+    source_id: z.string().optional(),
+    job_id: z.string().optional(),
+    status: z.string().optional(),
+    duplicate_of: z.string().optional(),
+    reason: z.string().optional(),
+    title: z.string().optional(),
+    filename: z.string().optional(),
+  }),
+});
+
+// 导出（BibTeX / 笔记 zip / 全量备份）：server 端请求 /api/export/*，
+// 把 blob 写到临时文件并返回路径（面板无下载语义）。
+export const kbExportFile = defineRpc({
+  name: "kb.export_file",
+  input: z.object({
+    repo: z.string(),
+    what: z.enum(["bib", "notes", "backup"]),
+    scope: z.record(z.string(), z.unknown()).optional(),
+  }),
+  output: z.object({ file_path: z.string(), size: z.number() }),
+});
+
+// Web 服务可达地址（面板内「打开原件」跳系统浏览器用；端口取 .env KB_PORT）
+export const kbWebBase = defineRpc({
+  name: "kb.web_base",
+  input: z.object({ repo: z.string() }),
+  output: z.object({ base: z.string() }),
 });

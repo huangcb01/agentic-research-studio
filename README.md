@@ -1,6 +1,6 @@
 # Agentic Knowledge Base
 
-个人研究智能体知识库（local-first，单用户，Windows / Linux 双平台，浏览器访问本机 Web 应用）。
+个人研究智能体知识库（local-first，单用户，Windows / Linux 双平台；界面为 Paseo「知识库」面板，数据走本机 REST API）。
 
 核心能力：
 
@@ -13,7 +13,7 @@
 7. **知识库体检**：死链 / 孤儿 / 空节 / 索引缺失 + 矛盾 / 重复检测，问题指纹去重、修复自动销账；
 8. **双机同步**：`notes/` git 化 + 外部 Syncthing（可一键拉起托管实例），冲突 agent 三方合并 + 回滚；
 9. **片段逐段纠错**：来源详情页对解析/转写片段逐段编辑（改文本 + 重嵌入）；
-10. **来源原件内联查看**：浏览器原生渲染 PDF（iframe 内联原件），支持从片段 `#page` 跳转。
+10. **来源原件查看**：PDF / 附件经系统浏览器打开（内嵌 webview 无 PDF 渲染器），来源详情可逐段跳转页码。
 
 ## 文档
 
@@ -51,7 +51,7 @@ docker compose up -d    # 数据落在 kb-data 卷
 
 **compose 现在默认开启认证**：compose 绑定 `0.0.0.0`，应用护栏在绑定非本机地址时强制要求认证，因此 `KB_AUTH_ENABLED` 默认为 `true`——**必须在 `.env` 里设置 `KB_AUTH_PASSWORD`，否则容器拒绝启动**。仅本机使用、不想设口令时，改用原生运行（`uv run uvicorn app.main:app`，默认绑定 127.0.0.1 可不认证）。
 
-> **安全提示**：认证启用且绑定非回环地址时，服务走**明文 HTTP**，登录 token（30 天有效）存于浏览器 **localStorage**——同一局域网内理论上可被抓包或读取。个人本地工具通常可接受；需多机跨网段访问时，建议前置反向代理加 TLS（或走 VPN）。
+> **安全提示**：认证启用且绑定非回环地址时，服务走**明文 HTTP**，API token（30 天有效）由口令派生——同一局域网内理论上可被抓包。个人本地工具通常可接受；需多机跨网段访问时，建议前置反向代理加 TLS（或走 VPN，当前双机经 Tailscale）。
 
 ## 双机同步（Syncthing）
 
@@ -90,7 +90,7 @@ docker compose up -d    # 数据落在 kb-data 卷
   - 来源：`kb_delete_source` / `kb_merge_source` / `kb_edit_segment`（片段纠错+重嵌入）
   - 任务（detached worker，`kb_job_status` 查询）：`kb_ingest_file` / `kb_run_radar` / `kb_run_lint` / `kb_run_weekly` / `kb_run_version_check` / `kb_compile_wiki`
 
-写操作与 Web UI 走同一 `persist_note` / `pipeline` 通道：auto/用户区分离、版本历史、git 自动提交、向量重算全部一致；任务状态落 `jobs` 表，与 Web `/api/jobs` 同源。
+写操作与 Paseo 面板走同一 `persist_note` / `pipeline` 通道：auto/用户区分离、版本历史、git 自动提交、向量重算全部一致；任务状态落 `jobs` 表，面板「设置」页 `/api/jobs` 同源。
 
 配套只读 CLI（Paseo 插件仪表盘 / 巡检用，不依赖 uvicorn）：
 

@@ -1,4 +1,5 @@
-/** 知识库雷达面板：最新推荐 + TL;DR + 问答/问 agent/入库/忽略 + 论文多轮追问。 */
+/** 知识库雷达面板：最新推荐 + TL;DR + 问答/问 agent/入库/忽略 + 论文多轮追问
+ *  + 版本更新 + 兴趣画像 + 立即运行 + 运行历史。 */
 import { useQuery } from "@tanstack/react-query";
 import {
   openExternalUrl,
@@ -11,6 +12,7 @@ import { Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { kbFeedback, kbIngest, kbJobs, kbQa, kbRadar } from "../shared/kb";
+import { card, chipBtn, chipText, muted, useKbApi } from "./kb-ui";
 
 interface RadarItem {
   id: string;
@@ -387,6 +389,7 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
   const feedbackRpc = useRpc(kbFeedback);
   const toast = useToast();
   const repo = useWorkspace(workspaceId, (w) => (w ? w.projectRootPath : null));
+  const api = useKbApi(repo);
 
   const q = useQuery({
     queryKey: ["kb-radar", repo],
@@ -396,7 +399,34 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
     staleTime: 30_000,
   });
 
+  // 版本更新 / 兴趣画像 / 历史（Web 雷达页同款数据）
+  const updQ = useQuery({
+    queryKey: ["kb-radar-updates", repo],
+    queryFn: () => api("/api/digest/updates?limit=20") as Promise<{ updates: RadarItem[] }>,
+    enabled: !!repo,
+    staleTime: 300_000,
+  });
+  const profQ = useQuery({
+    queryKey: ["kb-radar-profile", repo],
+    queryFn: () =>
+      api("/api/digest/profile") as Promise<{ profile?: { version?: number; keywords?: string[] }; drift?: Record<string, unknown> }>,
+    enabled: !!repo,
+    staleTime: 600_000,
+  });
+  const histQ = useQuery({
+    queryKey: ["kb-radar-history", repo],
+    queryFn: () => api("/api/digest/history?limit=30") as Promise<{ items: Array<Record<string, unknown>> }>,
+    enabled: !!repo,
+    staleTime: 60_000,
+  });
+
+  const [showUpdates, setShowUpdates] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [running, setRunning] = useState(false);
+
   const [ingesting, setIngesting] = useState<Record<string, string>>({});
+  const [radarJobId, setRadarJobId] = useState<string | null>(null);
 
   // 入库任务轮询：完成后刷新雷达（按钮自动变「已入库」，问答可引用全文）
   useEffect(() => {
@@ -429,10 +459,50 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
     return () => clearInterval(t);
   }, [ingesting, repo]);
 
+  // 雷达任务轮询：完成后刷新列表
+  useEffect(() => {
+    if (!radarJobId || !repo) return;
+    const t = setInterval(async () => {
+      try {
+        const { jobs } = await jobsRpc({ repo });
+        for (const j of jobs as Array<Record<string, unknown>>) {
+          if (String(j.id ?? "") !== radarJobId) continue;
+          const st = String(j.status ?? "");
+          if (st === "done" || st === "failed") {
+            setRadarJobId(null);
+            if (st === "done") toast.show("雷达运行完成", { variant: "success" });
+            else toast.error(`雷达运行失败：${String(j.log ?? "").slice(0, 120)}`);
+            void q.refetch();
+            void histQ.refetch();
+          }
+        }
+      } catch {
+        // 轮询失败忽略
+      }
+    }, 5000);
+    return () => clearInterval(t);
+  }, [radarJobId, repo]);
+
   const pad = layout.compact ? 10 : 12;
   const c = theme.colors;
   const items = (q.data as { items?: RadarItem[] } | undefined)?.items ?? [];
   const runTs = (q.data as { run?: { ts?: string } } | undefined)?.run?.ts ?? "";
+  const updates: RadarItem[] = (updQ.data as { updates?: RadarItem[] } | undefined)?.updates ?? [];
+  const prof = (profQ.data as { profile?: { version?: number; keywords?: string[] } } | undefined)?.profile;
+  const histItems: Array<Record<string, unknown>> = (histQ.data as { items?: Array<Record<string, unknown>> } | undefined)?.items ?? [];
+
+  async function doRunRadar() {
+    if (!repo || running) return;
+    setRunning(true);
+    try {
+      const r = (await api("/api/digest/run", { method: "POST" })) as { job_id?: string };
+      setRadarJobId(String(r.job_id ?? ""));
+      toast.show("雷达已发起（检索 + 打分 + 摘要，约几分钟）", { variant: "success" });
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    setRunning(false);
+  }
 
   async function doIngest(recId: string, arxivId: string) {
     if (!repo) return;
@@ -463,10 +533,18 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
 
   return (
     <ScrollView style={{ flex: 1, padding: pad, backgroundColor: c.surface0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 10 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 10, gap: 6 }}>
         <Text style={{ color: c.foreground, fontSize: 19, fontWeight: "700", flex: 1 }}>
           知识库雷达 {runTs ? `· ${runTs.slice(5, 16).replace("T", " ")} UTC` : ""}
         </Text>
+        <Pressable
+          accessibilityRole="button"
+          disabled={running}
+          onPress={() => void doRunRadar()}
+          style={{ ...chipBtn(c, true, running) }}
+        >
+          <Text style={chipText(c, true)}>{running || radarJobId ? "运行中…" : "立即运行"}</Text>
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           onPress={() => void q.refetch()}
@@ -475,6 +553,88 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
           <Text style={{ color: c.foreground, fontSize: 14 }}>{q.isFetching ? "…" : "刷新"}</Text>
         </Pressable>
       </View>
+
+      {/* ---------- 版本更新 / 兴趣画像 / 历史（可折叠） ---------- */}
+      <View style={{ flexDirection: "row", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setShowUpdates((s) => !s)}
+          style={{ ...chipBtn(c), opacity: 1 }}
+        >
+          <Text style={chipText(c)}>
+            版本更新{updates.length ? ` · ${updates.length}` : ""} {showUpdates ? "▾" : "▸"}
+          </Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={() => setShowProfile((s) => !s)} style={chipBtn(c)}>
+          <Text style={chipText(c)}>
+            兴趣画像{prof ? ` v${String(prof.version ?? 0)}` : ""} {showProfile ? "▾" : "▸"}
+          </Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={() => setShowHistory((s) => !s)} style={chipBtn(c)}>
+          <Text style={chipText(c)}>
+            运行历史{histItems.length ? ` · ${histItems.length}` : ""} {showHistory ? "▾" : "▸"}
+          </Text>
+        </Pressable>
+      </View>
+
+      {showUpdates && (
+        <View style={{ ...card(c), marginBottom: 10 }}>
+          {updQ.isLoading && <Text style={muted(c)}>加载…</Text>}
+          {updates.length === 0 && !updQ.isLoading && (
+            <Text style={muted(c)}>暂无已入库论文的版本更新（每天 06:30 自动检查）。</Text>
+          )}
+          {updates.map((u) => (
+            <View key={u.id} style={{ marginBottom: 8 }}>
+              <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600" }} numberOfLines={2}>
+                {u.title || u.id}
+              </Text>
+              {!!u.tldr && <Text style={muted(c, 12)}>{u.tldr}</Text>}
+            </View>
+          ))}
+        </View>
+      )}
+
+      {showProfile && (
+        <View style={{ ...card(c), marginBottom: 10 }}>
+          {profQ.isLoading && <Text style={muted(c)}>加载…</Text>}
+          {!!prof && (
+            <>
+              <Text style={muted(c, 12)}>兴趣画像 v{String(prof.version ?? 0)}（雷达据此打分，采纳/忽略会微调）</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 6 }}>
+                {(prof.keywords ?? []).map((k) => (
+                  <Text
+                    key={k}
+                    style={{
+                      backgroundColor: c.surface2,
+                      borderRadius: 4,
+                      paddingHorizontal: 6,
+                      paddingVertical: 2,
+                      color: c.foreground,
+                      fontSize: 12,
+                    }}
+                  >
+                    {k}
+                  </Text>
+                ))}
+              </View>
+            </>
+          )}
+        </View>
+      )}
+
+      {showHistory && (
+        <View style={{ ...card(c), marginBottom: 10 }}>
+          {histQ.isLoading && <Text style={muted(c)}>加载…</Text>}
+          {histItems.length === 0 && !histQ.isLoading && <Text style={muted(c)}>还没有运行记录。</Text>}
+          {histItems.map((h, i) => (
+            <Text key={i} style={muted(c, 12)}>
+              {String(h.ts ?? "").slice(0, 16).replace("T", " ")} UTC
+              {h.count != null ? ` · ${String(h.count)} 条` : ""}
+              {h.status ? ` · ${String(h.status)}` : ""}
+            </Text>
+          ))}
+        </View>
+      )}
 
       {q.isLoading && <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>加载中…</Text>}
       {q.isError && (

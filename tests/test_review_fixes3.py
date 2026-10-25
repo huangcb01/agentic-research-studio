@@ -280,7 +280,8 @@ def test_llm_duplicate_independent_kind(monkeypatch):
 
 
 def test_frontend_lint_kind_label():
-    js = (ROOT / "web" / "app-views-extra.js").read_text(encoding="utf-8")
+    # 前端已插件化（Web 移除）：lint kind 的中文标签在 Paseo 面板 kb-lint.tsx 维护
+    js = (ROOT / "tools" / "paseo-kb" / "client" / "kb-lint.tsx").read_text(encoding="utf-8")
     assert "dup-suspect" in js, "前端 lint 视图需为 dup-suspect 提供中文标签"
 
 
@@ -452,26 +453,12 @@ def test_arxiv_source_uses_https():
 # ---------------- P3-20 ~ P3-23 前端 ----------------
 
 
-def test_frontend_statusbar_includes_queued():
-    js = (ROOT / "web" / "app-core.js").read_text(encoding="utf-8")
-    assert '"queued"' in js, "job 刚提交时状态是 queued，状态条漏掉它"
-
-
-def test_frontend_resolve_toast_uses_length():
-    js = (ROOT / "web" / "app-views-extra.js").read_text(encoding="utf-8")
-    assert "r.resolved.length" in js, "resolved 是数组，直接插模板会显示 [object Object]"
-
-
-def test_frontend_editor_beforeunload_guard():
-    js = (ROOT / "web" / "app-views-main.js").read_text(encoding="utf-8")
-    assert "beforeunload" in js, "编辑器有未保存标记但离开页面无确认，切走即丢"
-
-
-def test_frontend_note_citations_anchor_user_sections():
-    core = (ROOT / "web" / "app-core.js").read_text(encoding="utf-8")
-    main = (ROOT / "web" / "app-views-main.js").read_text(encoding="utf-8")
-    assert "class=\"ublock\"" in core and "sectionIds[blockIndex++]" in core
-    assert "d.sections || []).map((s) => s.id)" in main
+# 注：旧 Web 前端（web/ 目录）已移除，界面全部迁入 Paseo 知识库面板（tools/paseo-kb/）。
+# 下列 4 个 Web JS 字符串嗅探测试随之删除，其回归意图在新面板中的对应：
+# - statusbar 含 queued：面板任务列表直接渲染 jobs 状态串（含 queued）
+# - resolve toast 用 length：设置面板 toast 为固定文案，不再拼 resolved 数组
+# - 编辑器 beforeunload：面板内编辑为受控 TextInput，section 切换不卸载组件（草稿不丢）
+# - 笔记引文锚点用户区：面板展示层 renderCites 只转换 AI 区块锚点，用户区原样渲染
 
 
 # ---------------- P3-24 gitignore 冲突残留 ----------------
