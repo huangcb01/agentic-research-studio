@@ -82,12 +82,13 @@ def merge(cid: str, body: dict):
         raise HTTPException(400, "invalid into")
     if into in _collect_subtree(cid):
         raise HTTPException(400, "不能合并到自身或其子孙")
-    # 目标分类里已有的同 item 行先清掉，避免 UPDATE 后撞 UNIQUE(category_id, item_kind, item_id)
+    # 目标分类已有同 item 行时（通常是 user 行），删源侧行再搬，
+    # 保留目标行 origin（反了会把用户手动归属降级成 auto，recluster 可能打回）
     db.x(
         "DELETE FROM category_items WHERE category_id=? AND EXISTS "
         "(SELECT 1 FROM category_items b WHERE b.category_id=? "
         "AND b.item_kind=category_items.item_kind AND b.item_id=category_items.item_id)",
-        (into, cid),
+        (cid, into),
     )
     db.x("UPDATE categories SET parent_id=? WHERE parent_id=?", (into, cid))
     db.x("UPDATE category_items SET category_id=? WHERE category_id=?", (into, cid))

@@ -1,7 +1,7 @@
 """Deep Research（按需，框架内重实现）：
 
 分解子问题 → 迭代检索（本地库 + arXiv，S2 可选）→ 去重入库 → 读片段 →
-带引用综合成报告笔记（type=research）。引用落盘前做硬校验（只保留真实存在的片段锚点）。
+综合成报告笔记（type=research）。笔记不再插入来源片段锚点（落盘前剥离）。
 进度通过 tasks 日志流式可见。
 """
 
@@ -9,17 +9,14 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 
 from app.agents.prompts import RESEARCH_DECOMPOSE_SYS, RESEARCH_SKIM_SYS, RESEARCH_SYNTH_SYS
 from app.config import settings
 from app.core import db, llm, netguard, util
 from app.ingest import pipeline
-from app.notes import service
+from app.notes import anchors, service
 
 log = logging.getLogger("kb.research")
-
-ANCHOR_RE = re.compile(r"\[\[@src:([A-Za-z0-9_\-]+)#(\d+)\]\]")
 
 
 def start(question: str) -> str:
@@ -152,15 +149,6 @@ def _synth(question: str, subs: list[str], segs: list[dict]) -> str:
     return (res.content or "").strip()
 
 
-def _verify_anchors(md: str) -> str:
-    """只保留指向真实片段的锚点，其余删除（引用硬校验）。"""
-    def _ok(m: re.Match) -> str:
-        sid, seq = m.group(1), int(m.group(2))
-        return m.group(0) if db.one("SELECT id FROM segments WHERE source_id=? AND seq=?", (sid, seq)) else ""
-
-    return ANCHOR_RE.sub(_ok, md)
-
-
 def run_research(run_id: str, job_id: str = "") -> dict:
     q = db.one("SELECT question FROM research_runs WHERE id=?", (run_id,))
     if not q:
@@ -201,7 +189,7 @@ def run_research(run_id: str, job_id: str = "") -> dict:
                 seen.add(s["id"])
 
     _log(run_id, "综合成报告", job_id, 0.85)
-    md_body = _verify_anchors(_synth(question, subs, segs))
+    md_body = anchors.strip(_synth(question, subs, segs))
     title = f"研究：{question[:48]}"
     now = util.utcnow()
     fm = (

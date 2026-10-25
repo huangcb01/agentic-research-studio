@@ -110,7 +110,7 @@ def test_layout_migration_full_chain():
     assert row["sha256"] == h
     assert db.one("SELECT md_path FROM notes WHERE id='n_old1'")["md_path"] == "notes/旧笔记/旧笔记.md"
     # 幂等：再跑零操作
-    assert layout.migrate_layout() == {"notes": 0, "files": 0, "title_dirs": 0}
+    assert layout.migrate_layout() == {"notes": 0, "files": 0, "title_dirs": 0, "anchor_strip": 0}
     assert (d / "old-paper.pdf").is_file()
 
 
@@ -142,7 +142,7 @@ def test_migration_tolerates_stale_db_and_consolidates_stray_dirs():
     stray = paths.notes_dir() / (service.friendly_note_name(row["title"], note_id) + "_" + note_id[-6:])
     assert not stray.exists()
     # 幂等：再跑零操作
-    assert layout.migrate_layout() == {"notes": 0, "files": 0, "title_dirs": 0}
+    assert layout.migrate_layout() == {"notes": 0, "files": 0, "title_dirs": 0, "anchor_strip": 0}
     assert out["title_dirs"] == 1
 
 
@@ -411,3 +411,17 @@ def test_import_note_follows_peer_title_rename():
     assert row["md_path"] == "notes/对端改的新标题/对端改的新标题.md"
     assert row["title"] == "对端改的新标题"
     assert service.read_note(note_id) != ""
+
+
+def test_strip_note_anchors_migration_idempotent():
+    """v11：笔记不再带来源片段锚点 → 剥离正文里已存在的历史锚点，幂等。"""
+    from app.core import layout
+
+    sid, note_id = _ingest_text()
+    md = service.read_note(note_id) + f"\n\n见原文引用 `[[@src:{sid}#0]]`\n"
+    service.persist_note(note_id, md, "user")  # 用户路径不剥离（可手动粘贴）
+    assert layout._strip_note_anchors() == 1
+    assert "[[@src:" not in service.read_note(note_id)
+    assert db.q("SELECT id FROM anchors WHERE note_id=?", (note_id,)) == []
+    # 幂等：再跑是零操作
+    assert layout._strip_note_anchors() == 0

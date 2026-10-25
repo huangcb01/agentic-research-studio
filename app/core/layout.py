@@ -4,6 +4,7 @@
 - data/raw/<2>/<sha256>         → data/notes/<home 笔记>/<原始文件名>
                                   或 data/notes/_unfiled/<source_id>/<原始文件名>
 - data/notes/<id>/note.md       → data/notes/<标题>/<标题>.md       （v10，frontmatter 补 id）
+- 笔记正文 `[[@src:SID#SEQ]]`   → 剥离（v11，笔记不再插入来源片段锚点）
 同步更新 notes.md_path 与 source_files.raw_path/sha256。
 
 以磁盘为权威（frontmatter id 判定笔记文件与目录归属）：DB 的 md_path 可能因
@@ -227,15 +228,36 @@ def _consolidate_stale_dirs(stale_dirs: dict[str, Path]) -> int:
     return merged
 
 
+def _strip_note_anchors() -> int:
+    """v11：笔记不再插入来源片段锚点 → 剥离历史笔记正文里已存在的 `[[@src:...]]`。
+
+    幂等：干净的库零操作。对端机器升级后重启自愈（同步来的旧版再生成内容也会被清）。
+    走 persist_note 全路径（重解析段落/锚点表 + 版本记录 + git commit）。
+    """
+    from app.core import db
+
+    from app.notes import anchors, service
+
+    n = 0
+    for r in db.q("SELECT id FROM notes"):
+        md = service.read_note(r["id"])
+        if not md or not anchors.ANCHOR_RE.search(md):
+            continue
+        service.persist_note(r["id"], anchors.strip(md), "agent:anchor-strip")
+        n += 1
+    return n
+
+
 def migrate_layout() -> dict:
     from app.core import db, store
 
-    out = {"notes": 0, "files": 0, "title_dirs": 0}
+    out = {"notes": 0, "files": 0, "title_dirs": 0, "anchor_strip": 0}
     if not db.one("SELECT 1 FROM notes LIMIT 1") and not (store.data_root() / "raw").is_dir():
         return out
     out["notes"] = _migrate_flat_notes()
     out["files"] = _migrate_raw_files()
     out["title_dirs"] = _migrate_title_dirs()
+    out["anchor_strip"] = _strip_note_anchors()
     if any(out.values()):
         log.info("layout migration done: %s", out)
     return out

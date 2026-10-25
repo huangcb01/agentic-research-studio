@@ -217,6 +217,11 @@ def test_category_move_without_from_cat_leaves_no_duplicate(client):
     assert client.post(
         "/api/categories/items/move", json={"item_kind": "note", "item_id": nid, "to_cat": old}
     ).status_code == 200
+    # 笔记移动要同步文件 frontmatter category（文件是同步载体，编辑器下拉读它）
+    from app.notes import sections, service
+
+    meta, _ = sections.parse_frontmatter(service.read_note(nid))
+    assert meta.get("category") == old, "笔记移动后 frontmatter category 应同步更新"
     assert client.post(
         "/api/categories/items/move", json={"item_kind": "note", "item_id": nid, "to_cat": new}
     ).status_code == 200
@@ -226,8 +231,19 @@ def test_category_move_without_from_cat_leaves_no_duplicate(client):
         "SELECT category_id FROM category_items WHERE item_kind='note' AND item_id=?", (nid,)
     )
     assert len(rows) == 1 and rows[0]["category_id"] == new, "移动后只应剩目标分类一行"
-    # merge 旧分类 → 新分类：不崩、幂等
+    # 模拟历史重复行：旧分类里还残留一条 auto 行（旧版 move_item 的遗留）
+    db.x(
+        "INSERT INTO category_items(category_id, item_kind, item_id, score, origin) VALUES (?,?,?,?, 'auto')",
+        (old, "note", nid, 0.5),
+    )
+    # merge 旧分类 → 新分类：不崩，且保留目标侧 user 行（源侧 auto 行被删）
     assert client.post(f"/api/categories/{old}/merge", json={"into": new}).status_code == 200
+    rows = db.q(
+        "SELECT category_id, origin FROM category_items WHERE item_kind='note' AND item_id=?", (nid,)
+    )
+    assert (
+        len(rows) == 1 and rows[0]["category_id"] == new and rows[0]["origin"] == "user"
+    ), "合并后应保留目标侧 user 归属"
 
 
 # ---------------- P2-10 / P2-11 向量删除 ----------------

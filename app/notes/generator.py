@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from app.agents.prompts import NOTE_WRITER_SYS, SECTION_WRITER_SYS
 from app.core import db, llm
-from app.notes import sections
+from app.notes import anchors, sections
 
 CANON = [k for k, _ in sections.CANONICAL_AUTO]
 LABELS = dict(sections.CANONICAL_AUTO)
@@ -40,7 +40,8 @@ def _full_note_bodies(title: str, source_ids: list[str]) -> dict[str, str]:
         # thinking 模型需预留思考预算：8192 会被 reasoning 耗尽导致正文为 0（A1 验收实证）
         max_tokens=16384,
     )
-    return sections.auto_bodies(res.content or "")
+    # 笔记不再插入来源片段锚点：提示词已禁止，落盘前再兜底剥离一次（模型不听话也不入库）
+    return sections.auto_bodies(anchors.strip(res.content or ""))
 
 
 def generate_note_md(title: str, source_ids: list[str], existing_md: str | None = None) -> str:
@@ -68,4 +69,4 @@ def regenerate_section_md(md: str, key: str, source_ids: list[str]) -> str:
         temperature=0.3,
         max_tokens=16384,
     )
-    return sections.replace_auto(md, key, res.content or "")
+    return sections.replace_auto(md, key, anchors.strip(res.content or ""))

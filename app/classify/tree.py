@@ -158,6 +158,30 @@ def move_item(item_kind: str, item_id: str, from_cat: str, to_cat: str) -> None:
         cat = db.one("SELECT id FROM categories WHERE id=?", (to_cat,))
         if cat:
             db.x("UPDATE notes SET category_id=? WHERE id=?", (to_cat, item_id))
+            # 笔记文件 frontmatter 是同步载体（对端 import 与 Web 编辑器都读它）：
+            # 只改 DB 会文件/DB 漂移 → 编辑器显示未分类、对端重建时丢归属
+            _sync_note_category_file(item_id, to_cat)
+
+
+def _sync_note_category_file(note_id: str, category_id: str) -> None:
+    """笔记分类移动 → 同步笔记文件 frontmatter category + 版本记录 + git commit。
+
+    best-effort：失败不阻塞移动（DB 归属已更新，下次保存会再同步）。
+    """
+    from app.notes import sections, service, versions
+
+    md = service.read_note(note_id)
+    if not md:
+        return
+    md = sections.set_frontmatter(md, category=category_id)
+    service.write_note(note_id, md)
+    versions.save_version(note_id, md, "user:category-move")
+    try:
+        from app.sync import rebuild as sync_rebuild
+
+        sync_rebuild.note_file_sync_hook(note_id, f"note: category -> {category_id}")
+    except Exception as e:
+        log.warning("note category git commit failed (%s): %s", note_id, e)
 
 
 def recluster() -> dict:

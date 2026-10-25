@@ -177,7 +177,7 @@ class MockLLM:
 def _mock_note(user: str) -> str:
     segs = re.findall(r"SEQ=(\S+?)\|SID=(\S+?)\|T=(.+?)(?:\n|$)", user)
     bullets = "\n".join(
-        f"- 要点 {i+1}：{t.strip()[:120]} `[[@src:{sid}#{seq}]]`" for i, (seq, sid, t) in enumerate(segs[:8])
+        f"- 要点 {i+1}：{t.strip()[:120]}" for i, (seq, sid, t) in enumerate(segs[:8])
     ) or "- （mock）未提供源片段"
     tm = re.search(r"TITLE:\s*(.+)", user)
     title = tm.group(1).strip() if tm else "笔记（mock）"
@@ -199,7 +199,7 @@ def _mock_note(user: str) -> str:
 <!-- auto:end:method -->
 
 <!-- auto:begin:results -->
-（mock）结论以原文为准，见锚点引用。
+（mock）结论以原文为准。
 <!-- auto:end:results -->
 
 <!-- auto:begin:terms -->
@@ -220,12 +220,11 @@ def _mock_section(user: str) -> str:
     m = re.search(r"KEY:\s*(\w+)", user)
     key = m.group(1) if m else "overview"
     segs = re.findall(r"SEQ=(\S+?)\|SID=(\S+?)\|T=(.+?)(?:\n|$)", user)
-    cite = f"`[[@src:{segs[0][1]}#{segs[0][0]}]]`" if segs else ""
     label = {
         "overview": "（mock 概述）",
-        "points": "\n".join(f"- 要点 {i+1}：{t.strip()[:80]} `[[@src:{sid}#{seq}]]`" for i, (seq, sid, t) in enumerate(segs[:5])) or "- （mock）",
+        "points": "\n".join(f"- 要点 {i+1}：{t.strip()[:80]}" for i, (seq, sid, t) in enumerate(segs[:5])) or "- （mock）",
         "method": "（mock 方法）",
-        "results": f"（mock 结论）{cite}",
+        "results": "（mock 结论）",
         "terms": "| 术语 | 说明 |\n|---|---|\n| （mock） | （mock） |",
         "connections": "（mock 联系）",
         "open_questions": "1. （mock 待补充）",

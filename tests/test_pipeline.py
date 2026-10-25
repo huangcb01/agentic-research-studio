@@ -26,7 +26,7 @@ def test_ingest_text_end_to_end():
     assert note
     md = service.read_note(out["note_id"])
     assert "auto:begin:overview" in md
-    assert "[[@src:" in md  # mock 笔记带锚点
+    assert "[[@src:" not in md  # 笔记不再插入来源片段锚点
     assert bibtex.resolve(res["source_id"]).strip()
 
 

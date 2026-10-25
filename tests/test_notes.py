@@ -52,3 +52,22 @@ def test_anchor_markers_preserved_and_parsed():
     a = anchors.extract(md)
     assert a == [{"source_id": "s1", "seq": 3, "segment_id": "s1-3"}]
     assert "[[@src" not in anchors.strip(md)
+
+
+def test_generator_strips_anchors_if_model_still_emits(monkeypatch):
+    """提示词已禁止锚点；生成器落盘前再兜底剥离（模型不听话也不入库）。"""
+    from app.core import llm as llm_mod
+
+    class _BadLLM:
+        def chat(self, messages, **kw):
+            return llm_mod.LLMResult(
+                content=(
+                    "<!-- auto:begin:overview -->\n概括 `[[@src:s1#3]]`\n<!-- auto:end:overview -->\n"
+                    "<!-- auto:begin:points -->\n- 要点 `[[@src:s1#4]]`\n<!-- auto:end:points -->\n"
+                )
+            )
+
+    monkeypatch.setattr(llm_mod, "get_strong", lambda: _BadLLM())
+    md = generator.generate_note_md("T", ["s1"])
+    assert "[[@src:" not in md
+    assert sections.auto_bodies(md)["overview"].strip() == "概括"

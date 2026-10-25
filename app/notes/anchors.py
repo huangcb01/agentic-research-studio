@@ -27,7 +27,8 @@ def extract(md: str) -> list[dict]:
 
 
 def strip(md: str) -> str:
-    return ANCHOR_RE.sub("", md or "")
+    # 锚点常被包成行内代码 `` `[[@src:...]]` ``：装饰反引号与本体一起删，避免留空围栏
+    return re.sub(r"`?\[\[@src:[A-Za-z0-9_\-]+#\d+\]\]`?", "", md or "")
 
 
 def resolve(md: str) -> list[dict]:

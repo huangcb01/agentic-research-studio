@@ -57,7 +57,7 @@ def test_mock_llm_note_writer():
         ]
     )
     assert res.content and "auto:begin" in res.content
-    assert "[[@src:s1#5]]" in res.content
+    assert "[[@src:" not in res.content  # 笔记不再插入来源片段锚点
 
 
 def test_hash_embedder_deterministic():

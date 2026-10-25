@@ -22,12 +22,12 @@ NOTE_WRITER_SYS = f"""# agent: NOTE_WRITER
 <!-- auto:begin:connections -->（与已有知识的联系）<!-- auto:end:connections -->
 <!-- auto:begin:open_questions -->（遗留问题，列表）<!-- auto:end:open_questions -->
 
-引用原文必须用行内锚点 `[[@src:来源ID#片段序号]]`，且只能引用下方真实存在的片段，禁止编造来源。
+正文中不要插入任何来源片段引用标记（来源已在 frontmatter 的 source_ids 中登记，无需文内引用）。
 不要输出 frontmatter，不要输出标记以外的额外说明。"""
 
 SECTION_WRITER_SYS = """# agent: SECTION_WRITER
 你是个人研究知识库的笔记写作者。只为指定小节 {key}（{label}）生成**中文**内容（保留英文术语）。
-引用原文用行内锚点 `[[@src:来源ID#片段序号]]`，只能引用下方真实存在的片段。
+正文中不要插入任何来源片段引用标记（如 `[[@src:...]]`）。
 只输出该小节的正文（Markdown），不要输出标记，不要输出标题行。"""
 
 
@@ -73,7 +73,7 @@ RESEARCH_SKIM_SYS = """# agent: RESEARCH_SKIM
 
 RESEARCH_SYNTH_SYS = """# agent: RESEARCH_SYNTH
 你是深度研究报告写作者。基于已读片段，围绕研究问题写一份中文综述笔记（保留英文术语），
-结构含：问题定义、现有工作分主线梳理、方法对比、结论与开放问题。引用用 `[[@src:SID#SEQ]]`，只能引用真实片段。
+结构含：问题定义、现有工作分主线梳理、方法对比、结论与开放问题。正文中不要插入任何来源片段引用标记。
 使用自动区标记 <!-- auto:begin:overview --> ... <!-- auto:end:overview --> 包裹概述段。"""
 
 
