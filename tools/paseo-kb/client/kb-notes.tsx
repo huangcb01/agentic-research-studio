@@ -65,7 +65,13 @@ export function KbNotesPanel({
   layout,
   workspaceId,
   onOpenNote,
-}: PluginWorkspacePanelProps & { onOpenNote: OpenNoteFn }) {
+  noteSort,
+  onNoteSortChange,
+}: PluginWorkspacePanelProps & {
+  onOpenNote: OpenNoteFn;
+  noteSort: "time" | "name";
+  onNoteSortChange(s: "time" | "name"): void;
+}) {
   const notesRpc = useRpc(kbNotes);
   const toast = useToast();
   const repo = useWorkspace(workspaceId, (w) => (w ? w.projectRootPath : null));
@@ -159,6 +165,15 @@ export function KbNotesPanel({
       uncategorized.push(n);
     }
   }
+  // 排序开关：time=更新时间倒序（API 原序），name=标题自然排序（Lecture 2 在 Lecture 10 前）
+  const sortNotes = (arr: NoteRow[]) =>
+    [...arr].sort((a, b) =>
+      noteSort === "name"
+        ? (a.title || a.id).localeCompare(b.title || b.id, undefined, { sensitivity: "base", numeric: true })
+        : String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")),
+    );
+  for (const arr of byCat.values()) arr.splice(0, arr.length, ...sortNotes(arr));
+  uncategorized.splice(0, uncategorized.length, ...sortNotes(uncategorized));
   const catHeader = (node: CatNode, depth: number, count: number) => {
     const isOpen = !!expanded[node.id];
     return (
@@ -284,10 +299,36 @@ export function KbNotesPanel({
 
   return (
     <ScrollView style={{ flex: 1, padding: pad, backgroundColor: c.surface0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 10 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 10, gap: 6 }}>
         <Text style={{ color: c.foreground, fontSize: 19, fontWeight: "700", flex: 1 }}>
           知识库笔记 · {notes.length}
         </Text>
+        {/* 排序开关：按更新时间 / 按名称 */}
+        <View style={{ flexDirection: "row", backgroundColor: c.surface2, borderRadius: 6, padding: 2 }}>
+          {(["time", "name"] as const).map((s) => (
+            <Pressable
+              key={s}
+              accessibilityRole="button"
+              onPress={() => onNoteSortChange(s)}
+              style={{
+                borderRadius: 4,
+                paddingVertical: 3,
+                paddingHorizontal: 8,
+                backgroundColor: noteSort === s ? c.accent : "transparent",
+              }}
+            >
+              <Text
+                style={{
+                  color: noteSort === s ? c.accentForeground : c.foregroundMuted,
+                  fontSize: 12,
+                  fontWeight: "600",
+                }}
+              >
+                {s === "time" ? "时间" : "名称"}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
         <Pressable
           accessibilityRole="button"
           onPress={() => void q.refetch()}

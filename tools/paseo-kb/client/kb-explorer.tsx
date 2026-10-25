@@ -27,8 +27,10 @@ const SECTIONS = [
 
 const schema = z.object({
   section: z.enum(["radar", "sources", "notes", "cats", "research", "lint", "settings", "dash"]).default("radar"),
+  // 笔记列表排序：time=按更新时间倒序（默认，同 API 顺序），name=按标题自然排序
+  noteSort: z.enum(["time", "name"]).default("time"),
 });
-const initial = { section: "radar" as const };
+const initial = { section: "radar" as const, noteSort: "time" as const };
 
 export function KbExplorerPanel(props: PluginWorkspacePanelProps & { onOpenNote: OpenNoteFn }) {
   const { theme, tab } = props;
@@ -81,7 +83,11 @@ export function KbExplorerPanel(props: PluginWorkspacePanelProps & { onOpenNote:
         <KbSourcesPanel {...props} />
       </View>
       <View style={{ flex: 1, display: state.section === "notes" ? "flex" : "none" }}>
-        <KbNotesPanel {...props} />
+        <KbNotesPanel
+          {...props}
+          noteSort={state.noteSort}
+          onNoteSortChange={(noteSort) => setState({ ...state, noteSort })}
+        />
       </View>
       <View style={{ flex: 1, display: state.section === "cats" ? "flex" : "none" }}>
         <KbCatsPanel {...props} />
