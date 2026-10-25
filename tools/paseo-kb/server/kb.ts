@@ -227,7 +227,7 @@ export async function stage({ repo, noteId, title, text }: RpcInput<typeof kbSta
   staged = {
     id: `stage-${noteId}-${Date.now()}`,
     identifier: `stage:${noteId}`,
-    title: `刚选中：《${title}》`,
+    title: `《${title}》选中`,
     subtitle: `笔记选中内容 · ${text.length} 字`,
     url,
     text,

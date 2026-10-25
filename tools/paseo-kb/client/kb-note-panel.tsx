@@ -1,16 +1,18 @@
 /** 知识库笔记标签页（当前工作区标签栏里的一个 tab）：
- *  侧边栏点击笔记 → requestNote() + openPanel("kb-note") 打开/聚焦本标签，内容经内置 Markdown 预览渲染。
- *  保留全部能力：面板内编辑 / 改分类 / 加来源 / 全文+单节重写（diff 审批）/ 版本历史。
+ *  侧边栏点击笔记 → requestNote() + openPanel("kb-note") 打开/聚焦本标签，内容经 Markdown 预览（含表格）渲染。
+ *  编辑走 Paseo 内置编辑器（文件标签 Markdown 面板），不自制编辑器；直接文件改动有外部编辑检测 + 一键补记版本/索引。
+ *  附加到消息：整篇/单节/手写区暂存 → 附件 picker 置顶（插件读不到内置编辑器选区，任意片段用 ⌘C/⌘V 粘贴）。
+ *  其余能力：改分类 / 加来源 / 全文+单节重写（diff 审批）/ 版本历史（含恢复）。
  *  repo 从本标签所在工作区解析（工作区必须是知识库仓库）。 */
 import { useQuery } from "@tanstack/react-query";
 import { useRpc, useWorkspace, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { Markdown, useToast } from "@getpaseo/plugin/client/ui";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { kbNote, kbStage } from "../shared/kb";
 import { KbMarkdown } from "./kb-markdown";
 import { useNoteRequest } from "./kb-note-store";
-import { card, chipBtn, chipText, inputStyle, muted, sectionTitle, useKbApi } from "./kb-ui";
+import { card, chipBtn, chipText, muted, sectionTitle, useKbApi } from "./kb-ui";
 
 interface CatNode {
   id: string;
@@ -29,11 +31,22 @@ const AUTO_LABELS: Array<[string, string]> = [
   ["open_questions", "遗留问题"],
 ];
 
-/** 从 raw md（含 frontmatter）里解析 auto 区块 key 与 frontmatter 字段 */
-function parseRawMd(md: string): { autoKeys: string[]; frontmatter: Record<string, string> } {
+/** 从 raw md（含 frontmatter）里解析 auto 区块 key/正文、frontmatter 字段与手写内容 */
+function parseRawMd(md: string): {
+  autoKeys: string[];
+  autoBodies: Record<string, string>;
+  frontmatter: Record<string, string>;
+  userText: string;
+} {
   const autoKeys: string[] = [];
-  for (const m of md.matchAll(/<!--\s*auto:begin:([A-Za-z0-9_]+)\s*-->/g)) autoKeys.push(m[1]);
+  const autoBodies: Record<string, string> = {};
+  const bodyRe = /<!--\s*auto:begin:([A-Za-z0-9_]+)\s*-->([\s\S]*?)<!--\s*auto:end:\1\s*-->/g;
+  for (const m of md.matchAll(bodyRe)) {
+    autoKeys.push(m[1]);
+    autoBodies[m[1]] = m[2].trim();
+  }
   const frontmatter: Record<string, string> = {};
+  let body = md;
   if (md.startsWith("---")) {
     const end = md.indexOf("\n---", 3);
     if (end > 0) {
@@ -41,19 +54,15 @@ function parseRawMd(md: string): { autoKeys: string[]; frontmatter: Record<strin
         const i = line.indexOf(":");
         if (i > 0) frontmatter[line.slice(0, i).trim()] = line.slice(i + 1).trim();
       }
+      body = md.slice(end + 4);
     }
   }
-  return { autoKeys, frontmatter };
-}
-
-/** raw md → 编辑器实时预览正文：剥 frontmatter 与 auto 标记（引用编号转换仅服务端做，预览为近似渲染） */
-function previewBody(md: string): string {
-  let t = md;
-  if (t.startsWith("---")) {
-    const end = t.indexOf("\n---", 3);
-    if (end > 0) t = t.slice(end + 4);
-  }
-  return t.replace(/<!--[\s\S]*?-->\s*/g, "");
+  // 手写内容 = 去掉 frontmatter 与全部 auto 区块后剩下的（含「我的笔记」标题）
+  const userText = body
+    .replace(/<!--\s*auto:begin:[A-Za-z0-9_]+\s*-->[\s\S]*?<!--\s*auto:end:[A-Za-z0-9_]+\s*-->/g, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .trim();
+  return { autoKeys, autoBodies, frontmatter, userText };
 }
 
 export function KbNotePanel(props: PluginWorkspacePanelProps) {
@@ -94,12 +103,13 @@ function KbNoteBody({
     enabled: !!repo,
     staleTime: 0,
   });
-  // raw md（含 frontmatter 与 auto 标记）：编辑/重写/版本用
+  // raw md（含 frontmatter 与 auto 标记）：附加/外部编辑检测/版本用；15s 轮询捕获内置编辑器的直接文件改动
   const rawQ = useQuery({
     queryKey: ["kb-note-raw", repo, noteId],
     queryFn: () => api(`/api/notes/${encodeURIComponent(noteId)}`) as Promise<{ md: string }>,
     enabled: !!repo,
     staleTime: 0,
+    refetchInterval: 15_000,
   });
   const catsQ = useQuery({
     queryKey: ["kb-cats-tree", repo],
@@ -115,13 +125,12 @@ function KbNoteBody({
     staleTime: 120_000,
   });
 
-  const [editMd, setEditMd] = useState<string | null>(null);
-  // 源码编辑器选区（onSelectionChange）：选中文字可暂存并附加到 agent 消息
-  const [sel, setSel] = useState<{ start: number; end: number } | null>(null);
-  // 紧凑布局（窄面板）下源码/预览二选一；宽布局恒分栏并排
-  const [compactView, setCompactView] = useState<"edit" | "preview">("edit");
-  const [staging, setStaging] = useState(false);
-  const [saving, setSaving] = useState(false);
+  // 外部编辑检测：文件内容相对上次 API 写入基线变了、且不是我们自己刚写的 → 提示「记录版本并重建索引」
+  const baselineRef = useRef<string | null>(null);
+  const selfWriteAtRef = useRef(0);
+  const [externalDirty, setExternalDirty] = useState(false);
+  // 「附加到消息」暂存中的 chip（key: all / autoKey / user）
+  const [stagingKey, setStagingKey] = useState<string | null>(null);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [addSrcOpen, setAddSrcOpen] = useState(false);
   const [regen, setRegen] = useState<{ key?: string; diff: string; changed: string[]; new_md: string } | null>(null);
@@ -147,7 +156,7 @@ function KbNoteBody({
   const pad = layout.compact ? 10 : 12;
   const c = theme.colors;
   const raw = (rawQ.data as { md?: string } | undefined)?.md ?? "";
-  const { autoKeys, frontmatter } = parseRawMd(raw);
+  const { autoKeys, autoBodies, frontmatter, userText } = parseRawMd(raw);
   const curCat = frontmatter.category || "";
   const flatCats: CatNode[] = [];
   (function walk(ns: CatNode[]) {
@@ -167,6 +176,26 @@ function KbNoteBody({
   const n = d.data as { note_id: string; title: string; relpath: string; md: string } | undefined;
   const editorLink = n ? `**[在 Paseo 编辑器打开 ${n.relpath}](${n.relpath})**` : "";
 
+  // 外部编辑检测（内置编辑器直接改文件：内容立刻生效，但绕过版本/索引 → 需一键补记）
+  useEffect(() => {
+    if (!rawQ.data) return;
+    const md = (rawQ.data as { md: string }).md;
+    if (baselineRef.current == null) {
+      baselineRef.current = md;
+      return;
+    }
+    if (md !== baselineRef.current) {
+      if (Date.now() - selfWriteAtRef.current < 15_000) {
+        // 我们自己刚经 API 写的（重写/加来源/记录版本），不是外部编辑
+        selfWriteAtRef.current = 0;
+        baselineRef.current = md;
+        setExternalDirty(false);
+      } else {
+        setExternalDirty(true);
+      }
+    }
+  }, [rawQ.data]);
+
   if (!repo) {
     return (
       <View style={{ flex: 1, padding: pad, backgroundColor: c.surface0, alignItems: "center", justifyContent: "center" }}>
@@ -182,6 +211,7 @@ function KbNoteBody({
     try {
       await fn();
       if (okMsg) toast.show(okMsg, { variant: "success" });
+      selfWriteAtRef.current = Date.now();
       await Promise.all([d.refetch(), rawQ.refetch()]);
     } catch (e) {
       toast.error((e as Error).message);
@@ -193,50 +223,62 @@ function KbNoteBody({
     });
   }
 
-  function setFmKey(key: string, value: string) {
-    setEditMd((md) => {
-      const text = md ?? raw;
-      if (!text.startsWith("---")) return text;
-      const end = text.indexOf("\n---", 3);
-      if (end < 0) return text;
-      const head = text.slice(0, end + 4);
-      const rest = text.slice(end + 4);
-      const re = new RegExp(`^${key}:.*$`, "m");
-      const nextHead = re.test(head)
-        ? head.replace(re, `${key}: ${value}`)
-        : head.replace(/\n---\s*$/, `\n${key}: ${value}\n---`);
-      return nextHead + rest;
-    });
-  }
-
-  async function doSave() {
-    if (editMd == null || saving) return;
-    setSaving(true);
+  // 把某版本内容经 API 重存（= 恢复，同时记录为新版本，可再回退）
+  async function doRestore(rev: number) {
+    const md = (revQ.data as { md?: string } | undefined)?.md;
+    if (md == null || !!busy.restore) return;
+    setBusy((s) => ({ ...s, restore: true }));
     try {
-      await api(`/api/notes/${encodeURIComponent(noteId)}`, { method: "PUT", body: { md: editMd } });
-      setEditMd(null);
+      await api(`/api/notes/${encodeURIComponent(noteId)}`, { method: "PUT", body: { md } });
+      selfWriteAtRef.current = Date.now();
       await Promise.all([d.refetch(), rawQ.refetch()]);
-      toast.show("已保存（新版本已记录）", { variant: "success" });
+      toast.show(`已恢复 #${rev}（作为新版本记录）`, { variant: "success" });
     } catch (e) {
       toast.error((e as Error).message);
     }
-    setSaving(false);
+    setBusy((s) => {
+      const next = { ...s };
+      delete next.restore;
+      return next;
+    });
   }
 
-  // 选中文字 → 服务端暂存 30 分钟 → 附件 picker（KB 笔记/来源）置顶，无需搜索词
-  async function doStage() {
-    if (sel == null || sel.end <= sel.start || editMd == null || staging || !repo || !n) return;
-    const text = editMd.slice(sel.start, sel.end);
-    setStaging(true);
+  // 整篇 / 单节 / 手写区 → 服务端暂存 30 分钟 → 附件 picker（KB 笔记/来源）置顶，无需搜索词
+  async function doStageText(key: string, label: string, text: string) {
+    if (!repo || !n || !text.trim() || stagingKey) return;
+    setStagingKey(key);
     try {
-      const r = await stageRpc({ repo, noteId, title: n.title, text });
-      toast.show(`已暂存「${r.label}」：在 composer 的 📎 附件（KB 笔记/来源）里点它即可附加到消息`, {
+      await stageRpc({ repo, noteId, title: `${n.title} · ${label}`, text });
+      toast.show(`已暂存「《${n.title} · ${label}》」：在 composer 的 📎 附件（KB 笔记/来源）里点它附加到消息`, {
         variant: "success",
       });
     } catch (e) {
       toast.error((e as Error).message);
     }
-    setStaging(false);
+    setStagingKey(null);
+  }
+
+  // 把当前文件内容经 API 重存一次：补记版本 + 重建节索引/向量 + git commit
+  async function doRecordVersion() {
+    const md = (rawQ.data as { md?: string } | undefined)?.md ?? "";
+    if (!md || !!busy.recordVersion) return;
+    setBusy((s) => ({ ...s, recordVersion: true }));
+    try {
+      const r = (await api(`/api/notes/${encodeURIComponent(noteId)}`, { method: "PUT", body: { md } })) as {
+        versions?: Array<{ rev: number }>;
+      };
+      selfWriteAtRef.current = Date.now();
+      await Promise.all([d.refetch(), rawQ.refetch()]);
+      const lastRev = r.versions?.length ? String(r.versions[r.versions!.length - 1].rev) : "已";
+      toast.show(`版本已记录（v${lastRev}），节索引与搜索向量已重建`, { variant: "success" });
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    setBusy((s) => {
+      const next = { ...s };
+      delete next.recordVersion;
+      return next;
+    });
   }
 
   async function doRegen(key?: string) {
@@ -261,6 +303,7 @@ function KbNoteBody({
         body: { md: regen.new_md },
       });
       setRegen(null);
+      selfWriteAtRef.current = Date.now();
       await Promise.all([d.refetch(), rawQ.refetch()]);
       toast.show("已应用重写（以 ai 身份记录版本）", { variant: "success" });
     } catch (e) {
@@ -292,8 +335,6 @@ function KbNoteBody({
     (versionsQ.data as { versions?: Array<{ rev: number; ts?: string; actor?: string; note?: string }> } | undefined)
       ?.versions ?? [];
 
-  const selText = sel != null && editMd != null && sel.end > sel.start ? editMd.slice(sel.start, sel.end) : null;
-
   return (
     <ScrollView style={{ flex: 1, padding: pad, backgroundColor: c.surface0 }}>
       {/* 笔记标题（标签头是固定的「知识库笔记」，笔记名显示在内容里） */}
@@ -303,14 +344,6 @@ function KbNoteBody({
 
       {/* 操作行 */}
       <View style={{ flexDirection: "row", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => setEditMd(rawQ.data ? ((rawQ.data as { md?: string }).md ?? "") : raw)}
-          disabled={rawQ.isLoading}
-          style={chipBtn(c, editMd != null, rawQ.isLoading)}
-        >
-          <Text style={chipText(c, editMd != null)}>{editMd != null ? "取消编辑" : "编辑"}</Text>
-        </Pressable>
         <Pressable
           accessibilityRole="button"
           onPress={() => {
@@ -337,126 +370,80 @@ function KbNoteBody({
         </Pressable>
       </View>
 
-      {/* 可视化编辑器：左源码（可选中）+ 右实时预览；窄布局下二选一 */}
-      {editMd != null && (
-        <View style={card(c)}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6 }}>
-            <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", flex: 1 }}>
-              编辑（含 frontmatter；右侧实时预览，选中文字可附加到消息）
-            </Text>
-            {layout.compact && (
-              <>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setCompactView("edit")}
-                  style={chipBtn(c, compactView === "edit")}
-                >
-                  <Text style={chipText(c, compactView === "edit")}>源码</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => setCompactView("preview")}
-                  style={chipBtn(c, compactView === "preview")}
-                >
-                  <Text style={chipText(c, compactView === "preview")}>预览</Text>
-                </Pressable>
-              </>
-            )}
-          </View>
-          <View style={{ flexDirection: layout.compact ? "column" : "row", gap: 8 }}>
-            {(layout.compact ? compactView === "edit" : true) && (
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <TextInput
-                  value={editMd}
-                  onChangeText={(v) => {
-                    setEditMd(v);
-                  }}
-                  onSelectionChange={(e) => setSel(e.nativeEvent.selection)}
-                  multiline
-                  numberOfLines={24}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={{ ...inputStyle(c), minHeight: 280, textAlignVertical: "top", fontSize: 12, fontFamily: "monospace" }}
-                />
-                {selText != null && (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 6 }}>
-                    <Text style={{ color: c.foreground, fontSize: 12, flex: 1 }}>
-                      已选中 {selText.length} 字（含 Markdown 标记）
-                    </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      disabled={staging}
-                      onPress={() => void doStage()}
-                      style={chipBtn(c, true, staging)}
-                    >
-                      <Text style={chipText(c, true)}>{staging ? "…" : "附加到消息"}</Text>
-                    </Pressable>
-                  </View>
-                )}
-              </View>
-            )}
-            {(layout.compact ? compactView === "preview" : true) && (
-              <View
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  borderWidth: 1,
-                  borderColor: c.border,
-                  borderRadius: 6,
-                  backgroundColor: c.surface0,
-                }}
-              >
-                <ScrollView style={{ maxHeight: 340 }}>
-                  <View style={{ padding: 8 }}>
-                    <KbMarkdown text={previewBody(editMd)} c={c} />
-                  </View>
-                </ScrollView>
-              </View>
-            )}
-          </View>
-          <Text style={{ ...muted(c, 11), marginTop: 6 }}>
-            预览为近似渲染（引用编号等仅服务端转换）。附加到消息：在 composer 的 📎 附件（KB
-            笔记/来源）里点「刚选中：《…》」即把所选文字带进发给 agent 的消息。
+      {/* 编辑：直接用内置编辑器（文件标签的 Markdown 面板：Preview/Source），不自制编辑器 */}
+      <View style={card(c)}>
+        <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", marginBottom: 4 }}>
+          在内置编辑器中编辑
+        </Text>
+        <Markdown>{editorLink}</Markdown>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 4 }}>
+          点上方文件链接即在本应用的文件标签打开该笔记：Markdown 面板 Preview=渲染浏览、Source=直接编辑。直接改文件立刻生效（文件是事实源）；改动会自动检测到，可在下方补记版本。
+        </Text>
+        <Text selectable style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 4 }}>
+          {n.relpath}
+        </Text>
+      </View>
+
+      {/* 外部编辑（内置编辑器直接改文件）检测 → 补记版本 + 重建索引 */}
+      {externalDirty && (
+        <View style={{ ...card(c), borderColor: c.statusWarning ?? c.accent }}>
+          <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", marginBottom: 4 }}>
+            文件已被外部修改（如在 Paseo 编辑器中编辑）
           </Text>
-          <View style={{ flexDirection: "row", gap: 8, marginTop: 8, alignItems: "center" }}>
-            <View style={{ flex: 1 }}>
-              <Text style={muted(c, 11)}>标题（同步 frontmatter.title）</Text>
-              <TextInput
-                value={frontmatter.title ?? n.title}
-                onChangeText={(v) => setFmKey("title", v)}
-                autoCapitalize="none"
-                style={inputStyle(c)}
-              />
-            </View>
+          <Text style={muted(c, 12)}>
+            内容已生效，但未记入版本历史、节索引与搜索向量未更新。编辑完成后建议补记版本。
+          </Text>
+          <View style={{ flexDirection: "row", gap: 6, marginTop: 8, justifyContent: "flex-end" }}>
             <Pressable
               accessibilityRole="button"
-              disabled={saving}
-              onPress={() => void doSave()}
-              style={{ ...chipBtn(c, true, saving), alignSelf: "flex-end" }}
+              disabled={!!busy.recordVersion}
+              onPress={() => void doRecordVersion()}
+              style={chipBtn(c, true, !!busy.recordVersion)}
             >
-              <Text style={chipText(c, true)}>{saving ? "…" : "保存"}</Text>
+              <Text style={chipText(c, true)}>{busy.recordVersion ? "…" : "记录版本并重建索引"}</Text>
             </Pressable>
           </View>
         </View>
       )}
 
-      <View
-        style={{
-          backgroundColor: c.surface1,
-          borderRadius: 8,
-          padding: 10,
-          marginBottom: 10,
-          borderWidth: 1,
-          borderColor: c.border,
-        }}
-      >
-        <Markdown>{editorLink}</Markdown>
-        <Text style={{ color: c.foregroundMuted, fontSize: 13, marginTop: 4 }}>
-          点击上面的文件链接即在本应用打开该笔记文件：Markdown 面板切到 Source 视图就是 Paseo 编辑器。
+      {/* 附加到消息：整篇 / 单节 / 手写区（插件读不到内置编辑器选区；任意片段用 ⌘C/⌘V 粘贴） */}
+      <Text style={sectionTitle(c)}>附加到消息</Text>
+      <View style={card(c)}>
+        <Text style={muted(c, 12)}>
+          点 chip 暂存后，在 composer 的 📎 附件（KB 笔记/来源）顶部点「《…》选中」即附加到消息。任意片段：在
+          Paseo 编辑器选中 → ⌘C → ⌘V 直接粘贴进消息。
         </Text>
-        <Text selectable style={{ color: c.foregroundMuted, fontSize: 13, marginTop: 4 }}>
-          {n.relpath}
-        </Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+          <Pressable
+            accessibilityRole="button"
+            disabled={!!stagingKey}
+            onPress={() => void doStageText("all", "整篇", raw)}
+            style={chipBtn(c, false, !!stagingKey)}
+          >
+            <Text style={chipText(c)}>{stagingKey === "all" ? "…" : `整篇（${raw.length} 字）`}</Text>
+          </Pressable>
+          {AUTO_LABELS.filter(([k]) => autoBodies[k]).map(([k, label]) => (
+            <Pressable
+              key={k}
+              accessibilityRole="button"
+              disabled={!!stagingKey}
+              onPress={() => void doStageText(k, label, autoBodies[k])}
+              style={chipBtn(c, false, !!stagingKey)}
+            >
+              <Text style={chipText(c)}>{stagingKey === k ? "…" : label}</Text>
+            </Pressable>
+          ))}
+          {userText ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={!!stagingKey}
+              onPress={() => void doStageText("user", "我的笔记（手写）", userText)}
+              style={chipBtn(c, false, !!stagingKey)}
+            >
+              <Text style={chipText(c)}>{stagingKey === "user" ? "…" : "我的笔记（手写）"}</Text>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
 
       {/* 分类 */}
@@ -631,15 +618,16 @@ function KbNoteBody({
                   <View style={{ flexDirection: "row", justifyContent: "flex-end", marginTop: 6 }}>
                     <Pressable
                       accessibilityRole="button"
-                      onPress={() => setEditMd(((revQ.data as { md?: string }).md ?? "") as string)}
-                      style={chipBtn(c, true)}
+                      disabled={!!busy.restore}
+                      onPress={() => void doRestore(viewRev)}
+                      style={chipBtn(c, true, !!busy.restore)}
                     >
-                      <Text style={chipText(c, true)}>载入编辑器</Text>
+                      <Text style={chipText(c, true)}>{busy.restore ? "…" : "恢复该版本"}</Text>
                     </Pressable>
                   </View>
                 </>
               )}
-              <Text style={muted(c, 11)}>「载入编辑器」把该版本内容放进上方编辑器，检查后保存即恢复。</Text>
+              <Text style={muted(c, 11)}>「恢复该版本」把该版本内容存回文件（作为新版本记录，可随时再回退）。</Text>
             </View>
           )}
         </View>
