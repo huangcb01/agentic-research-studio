@@ -84,13 +84,12 @@ export function KbNotesPanel({
   const c = theme.colors;
   const notes = (q.data as { notes?: NoteRow[] } | undefined)?.notes ?? [];
 
-  // 层级树：默认全部展开；点箭头收起/展开，点标题进详情
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // 可折叠树：每级（分类各层 + 笔记文件行）都能展开/收起，默认全部收起
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const toggle = (id: string) =>
-    setCollapsed((s) => {
-      const cur = s[id] ?? false;
+    setExpanded((s) => {
       const next = { ...s };
-      if (cur) delete next[id];
+      if (next[id]) delete next[id];
       else next[id] = true;
       return next;
     });
@@ -185,17 +184,15 @@ export function KbNotesPanel({
     );
   }
 
-  // ---------- 列表（按分类树分组：论文 / 课程→… / 研究 / 未分类） ----------
+  // ---------- 列表（按分类树分组，每级可展开/收起，默认全收起） ----------
   const cats: CatNode[] = (q.data as { categories?: CatNode[] } | undefined)?.categories ?? [];
-  const flatCats: { node: CatNode; depth: number }[] = [];
   const knownCats = new Set<string>();
-  (function walk(nodes: CatNode[], depth: number) {
+  (function walk(nodes: CatNode[]) {
     for (const node of nodes || []) {
-      flatCats.push({ node, depth });
       knownCats.add(node.id);
-      walk(node.children ?? [], depth + 1);
+      walk(node.children ?? []);
     }
-  })(cats, 0);
+  })(cats);
   const byCat = new Map<string, NoteRow[]>();
   const uncategorized: NoteRow[] = [];
   for (const n of notes) {
@@ -208,25 +205,53 @@ export function KbNotesPanel({
       uncategorized.push(n);
     }
   }
-  const catHeader = (name: string, depth: number, count: number) => (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        marginTop: 10,
-        marginBottom: 6,
-        paddingLeft: depth * 14,
-      }}
-    >
-      <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "700" }}>📁 {name}</Text>
-      <Text style={{ color: c.foregroundMuted, fontSize: 12, marginLeft: 6 }}>
-        {count > 0 ? `${count} 篇` : "暂无笔记"}
-      </Text>
-    </View>
-  );
+  const catHeader = (node: CatNode, depth: number, count: number) => {
+    const isOpen = !!expanded[node.id];
+    return (
+      <Pressable
+        key={node.id}
+        accessibilityRole="button"
+        onPress={() => toggle(node.id)}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          marginTop: 10,
+          marginBottom: 6,
+          marginLeft: depth * 14,
+          backgroundColor: c.surface2,
+          borderRadius: 6,
+          paddingVertical: 6,
+          paddingHorizontal: 8,
+          gap: 6,
+        }}
+      >
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, width: 14, textAlign: "center" }}>
+          {isOpen ? "▾" : "▸"}
+        </Text>
+        <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "700", flex: 1 }}>📁 {node.name}</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{count > 0 ? `${count} 篇` : "暂无笔记"}</Text>
+      </Pressable>
+    );
+  };
+  const renderCatTree = (nodes: CatNode[], depth: number) =>
+    (nodes || []).map((node) => {
+      const list = byCat.get(node.id) ?? [];
+      const isOpen = !!expanded[node.id];
+      return (
+        <View key={node.id}>
+          {catHeader(node, depth, list.length)}
+          {isOpen && (
+            <>
+              {list.map(renderNote)}
+              {renderCatTree(node.children ?? [], depth + 1)}
+            </>
+          )}
+        </View>
+      );
+    });
   const renderNote = (n: NoteRow) => {
     const files = n.files ?? [];
-    const isCollapsed = collapsed[n.id] ?? false;
+    const isCollapsed = !expanded[n.id]; // 默认收起
     return (
       <View
         key={n.id}
@@ -332,19 +357,11 @@ export function KbNotesPanel({
         </Text>
       )}
 
-      {flatCats.map(({ node, depth }) => {
-        const list = byCat.get(node.id) ?? [];
-        return (
-          <View key={node.id}>
-            {catHeader(node.name, depth, list.length)}
-            {list.map(renderNote)}
-          </View>
-        );
-      })}
+      {renderCatTree(cats, 0)}
       {uncategorized.length > 0 && (
         <View>
-          {catHeader("未分类", 0, uncategorized.length)}
-          {uncategorized.map(renderNote)}
+          {catHeader({ id: "__uncat__", name: "未分类" }, 0, uncategorized.length)}
+          {expanded["__uncat__"] && uncategorized.map(renderNote)}
         </View>
       )}
     </ScrollView>

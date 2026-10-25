@@ -386,49 +386,67 @@ async function viewNotes(qs) {
   const preSrc = qs.get("src") || "";
   const srcOpts = (srcs.sources || []).map((s) => `<option value="${s.id}" ${s.id === preSrc ? "selected" : ""}>${esc((s.title || s.id).slice(0, 40))}</option>`).join("");
   const fmtSize = (n) => (!n && n !== 0 ? "" : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
-  // 按分类树分组（与插件面板同形状：论文 / 课程→… / 研究 / 未分类）
-  const flatCats = [];
+  // 按分类树分组（与插件面板同形状）：每级可展开/收起，默认全部收起
   const knownCats = new Set();
-  (function walk(nodes, depth) {
+  (function walk(nodes) {
     for (const node of nodes || []) {
-      flatCats.push({ ...node, depth });
       knownCats.add(node.id);
-      walk(node.children, depth + 1);
+      walk(node.children);
     }
-  })(cats.tree, 0);
+  })(cats.tree);
   const byCat = {};
   const uncategorized = [];
   for (const n of d.notes || []) {
     if (n.category_id && knownCats.has(n.category_id)) (byCat[n.category_id] ??= []).push(n);
     else uncategorized.push(n); // 未设分类 / 指向已删分类 → 兜底
   }
+  const expanded = new Set(); // 已展开的分类（含 UNCAT）；空 = 全收起
+  const openFiles = new Set(); // 展开文件行的笔记
+  const UNCAT = "__uncat__";
   const noteRow = (n) => {
     const files = n.files || [];
     const dir = String(n.md_path || "").split("/")[1] || "";
+    const open = openFiles.has(n.id);
     return `<tr class="click" data-id="${n.id}">
     <td><a href="#/notes/${n.id}" style="color:var(--ink);font-weight:500" class="serif">${esc(n.title || n.id)}</a>
-      <div style="font-size:11px;color:var(--ink-3)">${files.length ? `<a href="#" data-files="${n.id}" data-n="${files.length}">▸ ${files.length} 个文件</a> · ` : ""}${(n.source_ids || []).length} 个来源</div></td>
+      <div style="font-size:11px;color:var(--ink-3)">${files.length ? `<a href="#" data-files="${n.id}">${open ? "▾" : "▸"} ${files.length} 个文件</a> · ` : ""}${(n.source_ids || []).length} 个来源</div></td>
     <td>${esc(n.status)}</td><td>${fmtTs(n.updated_at)}</td>
     <td style="text-align:right"><a href="#/notes/${n.id}">编辑</a></td>
   </tr>
-  ${files.length ? `<tr class="files" data-for="${n.id}" hidden>
+  ${files.length ? `<tr class="files" data-for="${n.id}" ${open ? "" : "hidden"}>
     <td colspan="4" style="background:#f4f6ef;border-bottom:1px solid var(--line-2)">
       ${files.map((f) => `<a href="/api/notes/file?path=${encodeURIComponent(dir + "/" + f.name)}" target="_blank" style="margin-right:14px;white-space:nowrap">${f.kind === "note" ? "📝 " : ""}${esc(f.name)} <span style="color:var(--ink-3)">${fmtSize(f.size)}</span></a>`).join("")}
     </td>
   </tr>` : ""}`;
   };
-  const catHead = (name, depth, count) =>
-    `<tr><td colspan="4" style="background:#eef1e8;font-weight:600;font-size:12.5px;padding-top:9px;padding-bottom:3px;padding-left:${8 + depth * 14}px">📁 ${esc(name)} <span style="color:var(--ink-3);font-weight:400">· ${count ? count + " 篇" : "暂无笔记"}</span></td></tr>`;
-  const catBody =
-    flatCats
-      .map((ct) => catHead(ct.name, ct.depth, (byCat[ct.id] || []).length) + (byCat[ct.id] || []).map(noteRow).join(""))
-      .join("") +
-    (uncategorized.length ? catHead("未分类", 0, uncategorized.length) + uncategorized.map(noteRow).join("") : "");
-  const bodyHtml =
-    catBody ||
-    ((d.notes || []).length === 0
-      ? `<tr><td colspan="4"><div class="empty">还没有笔记。新建一条，或先入库一个来源。</div></td></tr>`
-      : "");
+  const catHead = (id, name, depth, count) =>
+    `<tr class="cat-head" data-cat="${id}" style="cursor:pointer" title="点击展开/收起">
+      <td colspan="4" style="background:#eef1e8;font-weight:600;font-size:12.5px;padding-top:6px;padding-bottom:6px;padding-left:${8 + depth * 14}px;white-space:nowrap">
+        <span style="display:inline-block;width:14px;color:var(--ink-3)">${expanded.has(id) ? "▾" : "▸"}</span>
+        📁 ${esc(name)} <span style="color:var(--ink-3);font-weight:400;font-size:12px">· ${count ? count + " 篇" : "暂无笔记"}</span>
+      </td></tr>`;
+  const renderBody = () => {
+    const rows = [];
+    const walk = (nodes, depth) => {
+      for (const node of nodes || []) {
+        const list = byCat[node.id] || [];
+        rows.push(catHead(node.id, node.name, depth, list.length));
+        if (expanded.has(node.id)) {
+          list.forEach((n) => rows.push(noteRow(n)));
+          walk(node.children, depth + 1); // 子分类仅在父级展开时渲染
+        }
+      }
+    };
+    walk(cats.tree, 0);
+    if (uncategorized.length) {
+      rows.push(catHead(UNCAT, "未分类", 0, uncategorized.length));
+      if (expanded.has(UNCAT)) uncategorized.forEach((n) => rows.push(noteRow(n)));
+    }
+    return (
+      rows.join("") ||
+      `<tr><td colspan="4"><div class="empty">还没有笔记。新建一条，或先入库一个来源。</div></td></tr>`
+    );
+  };
   const html = `<div class="page">
   <div class="panel">
     <h3>新建笔记</h3>
@@ -442,7 +460,7 @@ async function viewNotes(qs) {
   <div class="panel" style="padding:6px 10px">
     <table class="tbl">
       <tr><th>标题</th><th style="width:70px">状态</th><th style="width:110px">更新时间</th><th style="width:90px"></th></tr>
-      ${bodyHtml}
+      <tbody id="catBody">${renderBody()}</tbody>
     </table>
   </div></div>`;
   $("#view").innerHTML = html;
@@ -454,16 +472,28 @@ async function viewNotes(qs) {
       location.hash = "#/notes/" + r.note_id;
     } catch (e) { toast(e.message, true); }
   };
-  $$("#view tr.click").forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest("a")) location.hash = "#/notes/" + tr.dataset.id; }));
-  $$("#view a[data-files]").forEach((a) =>
-    (a.onclick = (e) => {
+  // 事件委托：分类行展开/收起、笔记行跳转、文件行展开/收起（重渲染后无需重绑）
+  $("#view table").onclick = (e) => {
+    const head = e.target.closest("tr.cat-head");
+    if (head) {
+      const id = head.dataset.cat;
+      if (expanded.has(id)) expanded.delete(id);
+      else expanded.add(id);
+      $("#catBody").innerHTML = renderBody();
+      return;
+    }
+    const fa = e.target.closest("a[data-files]");
+    if (fa) {
       e.preventDefault();
-      const row = $(`#view tr.files[data-for="${a.dataset.files}"]`);
-      if (!row) return;
-      row.hidden = !row.hidden;
-      a.textContent = `${row.hidden ? "▸" : "▾"} ${a.dataset.n} 个文件`;
-    }),
-  );
+      const id = fa.dataset.files;
+      if (openFiles.has(id)) openFiles.delete(id);
+      else openFiles.add(id);
+      $("#catBody").innerHTML = renderBody();
+      return;
+    }
+    const row = e.target.closest("tr.click");
+    if (row && !e.target.closest("a")) location.hash = "#/notes/" + row.dataset.id;
+  };
 }
 
 const noteState = { id: null, md: "" };
