@@ -324,28 +324,19 @@ def test_gitnotes_ident_is_local():
 
 def test_llm_retries_on_5xx(monkeypatch):
     from app.core import llm
+    from tests.test_llm import _FakeClient, _sse_lines
 
+    ok_lines = _sse_lines({
+        "choices": [{"message": {"content": "ok", "tool_calls": None}, "finish_reason": "stop"}],
+        "usage": {},
+    })
     calls = {"n": 0}
 
-    class _R:
-        def __init__(self, code):
-            self.status_code = code
-            self._req = httpx.Request("POST", "http://x/chat")
-
-        def raise_for_status(self):
-            if self.status_code >= 400:
-                raise httpx.HTTPStatusError(
-                    "err", request=self._req, response=httpx.Response(self.status_code, request=self._req)
-                )
-
-        def json(self):
-            return {"choices": [{"message": {"content": "ok", "tool_calls": None}}], "usage": {}}
-
-    def fake_post(url, **kw):
+    def fake_client(timeout=None):
         calls["n"] += 1
-        return _R(500 if calls["n"] < 3 else 200)
+        return _FakeClient(ok_lines, 500 if calls["n"] < 3 else 200)
 
-    monkeypatch.setattr(llm.httpx, "post", fake_post)
+    monkeypatch.setattr(llm.httpx, "Client", fake_client)
     monkeypatch.setattr(llm.time, "sleep", lambda s: None)
     c = llm.LLM("http://127.0.0.1:9", "k", "real-model")
     res = c.chat([{"role": "user", "content": "hi"}])

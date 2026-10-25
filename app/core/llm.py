@@ -58,18 +58,23 @@ class LLM:
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
+            # 网关(new-api)对非流式请求的上游超时是 120s：thinking 模型的
+            # 大 prompt 请求（笔记生成/研究综述）思考+生成常超 120s，整包等待
+            # 必被掐断报 500 "do request failed"。流式下 chunk 持续到达即保活，
+            # 实测 234s 的笔记生成请求流式可正常完成（2026-10-25 定位实证）。
+            "stream": True,
+            "stream_options": {"include_usage": True},
         }
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
-        # 最多 3 次尝试：5xx / 网络层瞬时错误按 1.5s 递增退避重试；4xx 客户端错误直接抛出
         url = f"{self.base_url}/chat/completions"
         headers = {"Authorization": f"Bearer {self.api_key}"}
-        resp: httpx.Response | None = None
+        data: dict | None = None
+        # 最多 3 次尝试：5xx / 网络层瞬时错误（含流中断）按 1.5s 递增退避重试；4xx 客户端错误直接抛出
         for attempt in range(3):
             try:
-                resp = httpx.post(url, headers=headers, json=body, timeout=300)
-                resp.raise_for_status()
+                data = self._post_stream(body, headers, url)
                 break
             except httpx.HTTPStatusError as e:
                 if (e.response.status_code if e.response is not None else 0) >= 500 and attempt < 2:
@@ -81,14 +86,13 @@ class LLM:
                     time.sleep(1.5 * (attempt + 1))
                     continue
                 raise
-        if resp is None:  # 不可达：循环内要么 break 要么 raise
+        if data is None:  # 不可达：循环内要么 break 要么 raise
             raise RuntimeError("LLM 请求失败")
         try:
-            data = resp.json()
             choice = data["choices"][0]
             msg = choice["message"]
         except (KeyError, IndexError, TypeError, AttributeError, ValueError) as e:
-            log.error("llm malformed response: %s", (resp.text or "")[:300])
+            log.error("llm malformed response: %s", str(data)[:300])
             raise RuntimeError("LLM 返回了无法解析的响应") from e
         tcs = []
         for tc in msg.get("tool_calls") or []:
@@ -110,6 +114,58 @@ class LLM:
                 "LLM 输出被截断且无可见内容（thinking 耗尽了 token 预算），请增大 max_tokens 或精简输入")
         return LLMResult(content=content, tool_calls=tcs,
                          usage=data.get("usage") or {}, finish_reason=finish)
+
+    def _post_stream(self, body: dict, headers: dict, url: str) -> dict:
+        """流式 POST 并聚合成与非流式一致的响应结构（content / tool_calls / usage / finish_reason）。"""
+        content_parts: list[str] = []
+        tool_parts: dict[int, dict] = {}
+        finish: str | None = None
+        usage: dict = {}
+        # read 超时=两个 chunk 之间的最大间隔（上游持续出 token 就不会触发）
+        with httpx.Client(timeout=httpx.Timeout(600.0, connect=10.0)) as client:
+            with client.stream("POST", url, headers=headers, json=body) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[len("data:"):].strip()
+                    if not payload or payload == "[DONE]":
+                        continue
+                    try:
+                        d = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    if d.get("usage"):
+                        usage = d["usage"]
+                    choices = d.get("choices") or []
+                    if not choices:
+                        continue
+                    ch = choices[0]
+                    if ch.get("finish_reason"):
+                        finish = ch["finish_reason"]
+                    delta = ch.get("delta") or {}
+                    if delta.get("content"):
+                        content_parts.append(delta["content"])
+                    for tc in delta.get("tool_calls") or []:
+                        slot = tool_parts.setdefault(tc.get("index", 0), {"name": "", "arguments": ""})
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            slot["name"] += fn["name"]
+                        if fn.get("arguments"):
+                            slot["arguments"] += fn["arguments"]
+        if not content_parts and not tool_parts and finish is None:
+            raise RuntimeError("LLM 流式响应为空")
+        tool_calls = [
+            {"id": f"call_{i}", "function": {"name": v["name"], "arguments": v["arguments"] or "{}"}}
+            for i, v in sorted(tool_parts.items())
+        ]
+        return {
+            "choices": [{"message": {"content": "".join(content_parts) or None,
+                                     "tool_calls": tool_calls or None},
+                         "finish_reason": finish}],
+            "usage": usage,
+        }
 
 
 def _agent_name(messages: list[dict]) -> str:

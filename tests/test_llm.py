@@ -4,17 +4,70 @@
 reasoning 上，HTTP 200 但 content 为空 → 旧代码静默落盘空洞笔记。
 """
 
+import json
+
 import httpx
 import pytest
 
 from app.core.llm import LLM
 
 
-def _stub_response(monkeypatch, payload):
-    def fake_post(url, headers=None, json=None, timeout=None):
-        return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
+def _sse_lines(payload: dict) -> list[str]:
+    """把非流式响应 payload 转成等价的 SSE 行序列（供 _post_stream 聚合）。"""
+    ch = payload["choices"][0]
+    msg = ch["message"]
+    objs = []
+    if msg.get("content"):
+        objs.append({"choices": [{"delta": {"content": msg["content"]}, "finish_reason": None}]})
+    for i, tc in enumerate(msg.get("tool_calls") or []):
+        objs.append({"choices": [{"delta": {"tool_calls": [
+            {"index": i, "function": tc.get("function", {})}]}, "finish_reason": None}]})
+    objs.append({"choices": [{"delta": {}, "finish_reason": ch.get("finish_reason")}]} )
+    if payload.get("usage"):
+        objs.append({"choices": [], "usage": payload["usage"]})
+    return [f"data: {json.dumps(o, ensure_ascii=False)}" for o in objs] + ["data: [DONE]"]
 
-    monkeypatch.setattr(httpx, "post", fake_post)
+
+class _FakeStreamResp:
+    def __init__(self, lines, status=200):
+        self._lines = lines
+        self._status = status
+        self._req = httpx.Request("POST", "http://fake/v1/chat/completions")
+        self.request = self._req
+
+    def raise_for_status(self):
+        if self._status >= 400:
+            raise httpx.HTTPStatusError(
+                "err", request=self._req, response=httpx.Response(self._status, request=self._req))
+
+    def iter_lines(self):
+        yield from self._lines
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _FakeClient:
+    def __init__(self, lines, status=200):
+        self._lines = lines
+        self._status = status
+
+    def stream(self, method, url, **kw):
+        return _FakeStreamResp(self._lines, self._status)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _stub_response(monkeypatch, payload):
+    lines = _sse_lines(payload)
+    monkeypatch.setattr(httpx, "Client", lambda timeout=None: _FakeClient(lines, 200))
 
 
 def test_real_llm_truncated_empty_content_raises(monkeypatch):
