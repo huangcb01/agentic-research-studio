@@ -28,7 +28,10 @@ def list_notes(q: str = "", limit: int = 200):
         conds.append("title LIKE ?")
         args.append(f"%{q}%")
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
-    rows = db.q(f"SELECT id, title, status, created_at, updated_at, source_ids, md_path FROM notes{where} ORDER BY updated_at DESC LIMIT ?", (*args, limit))
+    rows = db.q(
+        f"SELECT id, title, status, created_at, updated_at, source_ids, category_id, md_path FROM notes{where} ORDER BY updated_at DESC LIMIT ?",
+        (*args, limit),
+    )
     for r in rows:
         r["source_ids"] = util.jloads(r["source_ids"], [])
         r["files"] = service.note_files(r["id"])

@@ -25,7 +25,14 @@ interface NoteRow {
   created_at?: string;
   updated_at?: string;
   source_ids?: string[];
+  category_id?: string;
   files?: FileRow[];
+}
+
+interface CatNode {
+  id: string;
+  name: string;
+  children?: CatNode[];
 }
 
 function fmtSize(n?: number): string {
@@ -178,7 +185,123 @@ export function KbNotesPanel({
     );
   }
 
-  // ---------- 列表 ----------
+  // ---------- 列表（按分类树分组：论文 / 课程→… / 研究 / 未分类） ----------
+  const cats: CatNode[] = (q.data as { categories?: CatNode[] } | undefined)?.categories ?? [];
+  const flatCats: { node: CatNode; depth: number }[] = [];
+  const knownCats = new Set<string>();
+  (function walk(nodes: CatNode[], depth: number) {
+    for (const node of nodes || []) {
+      flatCats.push({ node, depth });
+      knownCats.add(node.id);
+      walk(node.children ?? [], depth + 1);
+    }
+  })(cats, 0);
+  const byCat = new Map<string, NoteRow[]>();
+  const uncategorized: NoteRow[] = [];
+  for (const n of notes) {
+    if (n.category_id && knownCats.has(n.category_id)) {
+      const arr = byCat.get(n.category_id);
+      if (arr) arr.push(n);
+      else byCat.set(n.category_id, [n]);
+    } else {
+      // 未设分类，或指向已删除分类 → 兜底
+      uncategorized.push(n);
+    }
+  }
+  const catHeader = (name: string, depth: number, count: number) => (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        marginTop: 10,
+        marginBottom: 6,
+        paddingLeft: depth * 14,
+      }}
+    >
+      <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "700" }}>📁 {name}</Text>
+      <Text style={{ color: c.foregroundMuted, fontSize: 12, marginLeft: 6 }}>
+        {count > 0 ? `${count} 篇` : "暂无笔记"}
+      </Text>
+    </View>
+  );
+  const renderNote = (n: NoteRow) => {
+    const files = n.files ?? [];
+    const isCollapsed = collapsed[n.id] ?? false;
+    return (
+      <View
+        key={n.id}
+        style={{
+          backgroundColor: c.surface1,
+          borderRadius: 8,
+          marginBottom: 6,
+          borderWidth: 1,
+          borderColor: c.border,
+          overflow: "hidden",
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", padding: 10, gap: 4 }}>
+          <Pressable
+            accessibilityRole="button"
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            onPress={() => toggle(n.id)}
+          >
+            <Text style={{ color: c.foregroundMuted, fontSize: 13, width: 16, textAlign: "center" }}>
+              {isCollapsed ? "▸" : "▾"}
+            </Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" style={{ flex: 1 }} onPress={() => onSelect(n.id)}>
+            <Text style={{ color: c.foreground, fontSize: 15, fontWeight: "600" }} numberOfLines={2}>
+              {n.title || n.id}
+            </Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 13, marginTop: 3 }}>
+              {n.updated_at ? `更新于 ${String(n.updated_at).slice(0, 16).replace("T", " ")} UTC` : ""}
+              {n.source_ids?.length ? ` · ${n.source_ids.length} 个来源` : ""}
+              {files.length ? ` · ${files.length} 个文件` : ""}
+            </Text>
+          </Pressable>
+        </View>
+        {!isCollapsed && files.length > 0 && (
+          <View
+            style={{
+              borderTopWidth: 1,
+              borderTopColor: c.border,
+              backgroundColor: c.surface0,
+              paddingVertical: 4,
+            }}
+          >
+            {files.map((f) => (
+              <Pressable
+                key={f.name}
+                accessibilityRole="button"
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  paddingVertical: 4,
+                  paddingHorizontal: 10,
+                  paddingLeft: 34,
+                  gap: 6,
+                }}
+              >
+                <Text style={{ fontSize: 13, width: 18 }}>{f.kind === "note" ? "📝" : fileIcon(f.name)}</Text>
+                <Text
+                  style={{
+                    color: f.kind === "note" ? c.foreground : c.foregroundMuted,
+                    fontSize: 13,
+                    flex: 1,
+                  }}
+                  numberOfLines={1}
+                >
+                  {f.name}
+                </Text>
+                <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{fmtSize(f.size)}</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  };
+
   return (
     <ScrollView style={{ flex: 1, padding: pad, backgroundColor: c.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 10 }}>
@@ -203,93 +326,27 @@ export function KbNotesPanel({
           </Text>
         </View>
       )}
-      {notes.length === 0 && !q.isLoading && (
+      {notes.length === 0 && cats.length === 0 && !q.isLoading && (
         <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>
           暂无笔记。在雷达页点「入库」后自动生成。
         </Text>
       )}
 
-      {notes.map((n) => {
-        const files = n.files ?? [];
-        const isCollapsed = collapsed[n.id] ?? false;
+      {flatCats.map(({ node, depth }) => {
+        const list = byCat.get(node.id) ?? [];
         return (
-          <View
-            key={n.id}
-            style={{
-              backgroundColor: c.surface1,
-              borderRadius: 8,
-              marginBottom: 6,
-              borderWidth: 1,
-              borderColor: c.border,
-              overflow: "hidden",
-            }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", padding: 10, gap: 4 }}>
-              <Pressable
-                accessibilityRole="button"
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                onPress={() => toggle(n.id)}
-              >
-                <Text style={{ color: c.foregroundMuted, fontSize: 13, width: 16, textAlign: "center" }}>
-                  {isCollapsed ? "▸" : "▾"}
-                </Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                style={{ flex: 1 }}
-                onPress={() => onSelect(n.id)}
-              >
-                <Text style={{ color: c.foreground, fontSize: 15, fontWeight: "600" }} numberOfLines={2}>
-                  {n.title || n.id}
-                </Text>
-                <Text style={{ color: c.foregroundMuted, fontSize: 13, marginTop: 3 }}>
-                  {n.updated_at ? `更新于 ${String(n.updated_at).slice(0, 16).replace("T", " ")} UTC` : ""}
-                  {n.source_ids?.length ? ` · ${n.source_ids.length} 个来源` : ""}
-                  {files.length ? ` · ${files.length} 个文件` : ""}
-                </Text>
-              </Pressable>
-            </View>
-            {!isCollapsed && files.length > 0 && (
-              <View
-                style={{
-                  borderTopWidth: 1,
-                  borderTopColor: c.border,
-                  backgroundColor: c.surface0,
-                  paddingVertical: 4,
-                }}
-              >
-                {files.map((f) => (
-                  <Pressable
-                    key={f.name}
-                    accessibilityRole="button"
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      paddingVertical: 4,
-                      paddingHorizontal: 10,
-                      paddingLeft: 34,
-                      gap: 6,
-                    }}
-                  >
-                    <Text style={{ fontSize: 13, width: 18 }}>{f.kind === "note" ? "📝" : fileIcon(f.name)}</Text>
-                    <Text
-                      style={{
-                        color: f.kind === "note" ? c.foreground : c.foregroundMuted,
-                        fontSize: 13,
-                        flex: 1,
-                      }}
-                      numberOfLines={1}
-                    >
-                      {f.name}
-                    </Text>
-                    <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{fmtSize(f.size)}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            )}
+          <View key={node.id}>
+            {catHeader(node.name, depth, list.length)}
+            {list.map(renderNote)}
           </View>
         );
       })}
+      {uncategorized.length > 0 && (
+        <View>
+          {catHeader("未分类", 0, uncategorized.length)}
+          {uncategorized.map(renderNote)}
+        </View>
+      )}
     </ScrollView>
   );
 }

@@ -103,7 +103,12 @@ export const kbIngest = defineRpc({
 export const kbNotes = defineRpc({
   name: "kb.notes",
   input: z.object({ repo: z.string() }),
-  output: z.object({ notes: z.array(z.record(z.string(), z.unknown())) }),
+  output: z.object({
+    notes: z.array(z.record(z.string(), z.unknown())),
+    // 分类树（/api/categories/tree 的 tree）：面板按它分组笔记。
+    // 仅 API 热态可用（kbui 回退路径缺失 → 可选，客户端全归「未分类」）。
+    categories: z.array(z.record(z.string(), z.unknown())).optional(),
+  }),
 });
 
 export const kbNote = defineRpc({

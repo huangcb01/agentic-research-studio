@@ -284,7 +284,11 @@ export async function ingest({ repo, arxivId }: RpcInput<typeof kbIngest>) {
 
 export async function notes({ repo }: RpcInput<typeof kbNotes>) {
   const root = requireKbRepo(repo);
-  const res = await kbApi(root, "/api/notes?limit=200");
+  // 笔记 + 分类树并行取（面板按分类树分组；分类树仅 API 热态有，回退模式缺省）
+  const [res, catsRes] = await Promise.all([
+    kbApi(root, "/api/notes?limit=200"),
+    kbApi(root, "/api/categories/tree"),
+  ]);
   const data = (res
     ? (res as z.input<typeof kbNotes.output>)
     : (await runKb(root, ["notes"], 30_000)) as z.input<typeof kbNotes.output>) as {
@@ -301,6 +305,8 @@ export async function notes({ repo }: RpcInput<typeof kbNotes>) {
       f.url = `${base}/api/notes/file?path=${encodeURIComponent(`${dir}/${String(f.name)}`)}`;
     }
   }
+  const tree = (catsRes as { tree?: unknown[] } | null)?.tree;
+  if (Array.isArray(tree)) (data as Record<string, unknown>).categories = tree;
   return data as z.input<typeof kbNotes.output>;
 }
 

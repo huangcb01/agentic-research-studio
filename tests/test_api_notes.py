@@ -31,6 +31,19 @@ def test_list_notes_includes_dir_files(client):
     assert note_file["name"].endswith(".md")
 
 
+def test_list_notes_includes_category_id(client):
+    """列表带 category_id（笔记页/面板按分类树分组的依据）。"""
+    note_id = _ingest(client)
+    cat = client.post("/api/categories", json={"name": "分组测试"}).json()["id"]
+    assert (
+        client.post(
+            "/api/categories/items/move", json={"item_kind": "note", "item_id": note_id, "to_cat": cat}
+        ).status_code
+        == 200
+    )
+    assert _note_row(client, note_id)["category_id"] == cat
+
+
 def test_note_file_endpoint_serves_note_and_attachment(client):
     from app.core import db
 
