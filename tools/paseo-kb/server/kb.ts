@@ -18,6 +18,7 @@ import {
   kbRadar,
   kbSearch,
   kbSnapshot,
+  kbStage,
   kbWebBase,
 } from "../shared/kb";
 
@@ -197,11 +198,64 @@ function webBase(root: string): string {
   return `http://${cachedHost}:${port}`;
 }
 
+// 暂存选中内容（30 分钟有效）：笔记编辑区「附加到消息」→ 附件 picker 置顶展示，无需搜索词
+interface StagedItem {
+  id: string;
+  identifier: string;
+  title: string;
+  subtitle: string;
+  url: string;
+  text: string;
+  resourceType: string;
+  ts: number;
+}
+let staged: StagedItem | null = null;
+const STAGED_TTL = 30 * 60_000;
+
+export async function stage({ repo, noteId, title, text }: RpcInput<typeof kbStage>) {
+  const root = requireKbRepo(repo);
+  const base = webBase(root);
+  // URL 指向笔记源文件（附加后可在系统浏览器打开）；/api/notes/file 要 notes 目录内的相对路径
+  let url = `${base}/`;
+  try {
+    const n = (await httpGet(root, `/api/notes/${encodeURIComponent(noteId)}`)) as { md_path?: string } | null;
+    const mdPath = (n?.md_path ?? "").replace(/^notes\//, "");
+    if (mdPath) url = `${base}/api/notes/file?path=${encodeURIComponent(mdPath)}`;
+  } catch {
+    // API 不可达时退回站点根
+  }
+  staged = {
+    id: `stage-${noteId}-${Date.now()}`,
+    identifier: `stage:${noteId}`,
+    title: `刚选中：《${title}》`,
+    subtitle: `笔记选中内容 · ${text.length} 字`,
+    url,
+    text,
+    resourceType: "selection",
+    ts: Date.now(),
+  };
+  return { ok: true as const, label: staged.title };
+}
+
 export async function search({ query }: RpcInput<typeof kbSearch>, context: PluginHandlerContext) {
   const repo = await discoverRepo(context);
   if (!repo) return { items: [] };
-  if (!query.trim()) return { items: [] };
   const base = webBase(repo);
+  const items: Array<{
+    id: string;
+    identifier: string;
+    title: string;
+    subtitle?: string;
+    url: string;
+    text: string;
+    resourceType: string;
+  }> = [];
+  // 暂存选中置顶（无搜索词时也返回，picker 打开即可见）
+  if (staged && Date.now() - staged.ts < STAGED_TTL) {
+    const { ts, ...item } = staged;
+    items.push(item);
+  }
+  if (!query.trim()) return { items };
   // 笔记项 URL 指向笔记本体的裸文件（Web 已移除；系统浏览器可读 md 文本）
   const notesRes = (await httpGet(repo, "/api/notes?limit=200")) as
     | { notes?: Array<{ id?: string; md_path?: string }> }
@@ -212,15 +266,6 @@ export async function search({ query }: RpcInput<typeof kbSearch>, context: Plug
     runKbstat(repo, ["search", "--kind", "notes", "--q", query, "--k", "5"]),
     runKbstat(repo, ["search", "--kind", "sources", "--q", query, "--k", "5"]),
   ]);
-  const items: Array<{
-    id: string;
-    identifier: string;
-    title: string;
-    subtitle?: string;
-    url: string;
-    text: string;
-    resourceType: string;
-  }> = [];
   if (notesSearchRes.status === "fulfilled") {
     for (const it of (notesSearchRes.value as { items: Array<Record<string, unknown>> }).items ?? []) {
       // /api/notes/file 要 notes 目录内的相对路径（md_path 带 notes/ 前缀，剥掉）

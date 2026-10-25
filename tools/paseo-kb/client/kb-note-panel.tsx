@@ -7,7 +7,8 @@ import { useRpc, useWorkspace, type PluginWorkspacePanelProps } from "@getpaseo/
 import { Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { kbNote } from "../shared/kb";
+import { kbNote, kbStage } from "../shared/kb";
+import { KbMarkdown } from "./kb-markdown";
 import { useNoteRequest } from "./kb-note-store";
 import { card, chipBtn, chipText, inputStyle, muted, sectionTitle, useKbApi } from "./kb-ui";
 
@@ -45,6 +46,16 @@ function parseRawMd(md: string): { autoKeys: string[]; frontmatter: Record<strin
   return { autoKeys, frontmatter };
 }
 
+/** raw md → 编辑器实时预览正文：剥 frontmatter 与 auto 标记（引用编号转换仅服务端做，预览为近似渲染） */
+function previewBody(md: string): string {
+  let t = md;
+  if (t.startsWith("---")) {
+    const end = t.indexOf("\n---", 3);
+    if (end > 0) t = t.slice(end + 4);
+  }
+  return t.replace(/<!--[\s\S]*?-->\s*/g, "");
+}
+
 export function KbNotePanel(props: PluginWorkspacePanelProps) {
   const { theme, workspaceId } = props;
   const req = useNoteRequest();
@@ -73,6 +84,7 @@ function KbNoteBody({
   repo,
 }: PluginWorkspacePanelProps & { noteId: string; repo: string | null }) {
   const noteRpc = useRpc(kbNote);
+  const stageRpc = useRpc(kbStage);
   const toast = useToast();
   const api = useKbApi(repo);
 
@@ -104,6 +116,11 @@ function KbNoteBody({
   });
 
   const [editMd, setEditMd] = useState<string | null>(null);
+  // 源码编辑器选区（onSelectionChange）：选中文字可暂存并附加到 agent 消息
+  const [sel, setSel] = useState<{ start: number; end: number } | null>(null);
+  // 紧凑布局（窄面板）下源码/预览二选一；宽布局恒分栏并排
+  const [compactView, setCompactView] = useState<"edit" | "preview">("edit");
+  const [staging, setStaging] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [addSrcOpen, setAddSrcOpen] = useState(false);
@@ -206,6 +223,22 @@ function KbNoteBody({
     setSaving(false);
   }
 
+  // 选中文字 → 服务端暂存 30 分钟 → 附件 picker（KB 笔记/来源）置顶，无需搜索词
+  async function doStage() {
+    if (sel == null || sel.end <= sel.start || editMd == null || staging || !repo || !n) return;
+    const text = editMd.slice(sel.start, sel.end);
+    setStaging(true);
+    try {
+      const r = await stageRpc({ repo, noteId, title: n.title, text });
+      toast.show(`已暂存「${r.label}」：在 composer 的 📎 附件（KB 笔记/来源）里点它即可附加到消息`, {
+        variant: "success",
+      });
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    setStaging(false);
+  }
+
   async function doRegen(key?: string) {
     try {
       const r = (await api(`/api/notes/${encodeURIComponent(noteId)}/regenerate`, {
@@ -259,6 +292,8 @@ function KbNoteBody({
     (versionsQ.data as { versions?: Array<{ rev: number; ts?: string; actor?: string; note?: string }> } | undefined)
       ?.versions ?? [];
 
+  const selText = sel != null && editMd != null && sel.end > sel.start ? editMd.slice(sel.start, sel.end) : null;
+
   return (
     <ScrollView style={{ flex: 1, padding: pad, backgroundColor: c.surface0 }}>
       {/* 笔记标题（标签头是固定的「知识库笔记」，笔记名显示在内容里） */}
@@ -302,23 +337,87 @@ function KbNoteBody({
         </Pressable>
       </View>
 
-      {/* 编辑器 */}
+      {/* 可视化编辑器：左源码（可选中）+ 右实时预览；窄布局下二选一 */}
       {editMd != null && (
         <View style={card(c)}>
-          <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", marginBottom: 6 }}>
-            编辑（含 frontmatter，保存经 API 入库并记录版本）
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6 }}>
+            <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", flex: 1 }}>
+              编辑（含 frontmatter；右侧实时预览，选中文字可附加到消息）
+            </Text>
+            {layout.compact && (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setCompactView("edit")}
+                  style={chipBtn(c, compactView === "edit")}
+                >
+                  <Text style={chipText(c, compactView === "edit")}>源码</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setCompactView("preview")}
+                  style={chipBtn(c, compactView === "preview")}
+                >
+                  <Text style={chipText(c, compactView === "preview")}>预览</Text>
+                </Pressable>
+              </>
+            )}
+          </View>
+          <View style={{ flexDirection: layout.compact ? "column" : "row", gap: 8 }}>
+            {(layout.compact ? compactView === "edit" : true) && (
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <TextInput
+                  value={editMd}
+                  onChangeText={(v) => {
+                    setEditMd(v);
+                  }}
+                  onSelectionChange={(e) => setSel(e.nativeEvent.selection)}
+                  multiline
+                  numberOfLines={24}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={{ ...inputStyle(c), minHeight: 280, textAlignVertical: "top", fontSize: 12, fontFamily: "monospace" }}
+                />
+                {selText != null && (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 6 }}>
+                    <Text style={{ color: c.foreground, fontSize: 12, flex: 1 }}>
+                      已选中 {selText.length} 字（含 Markdown 标记）
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={staging}
+                      onPress={() => void doStage()}
+                      style={chipBtn(c, true, staging)}
+                    >
+                      <Text style={chipText(c, true)}>{staging ? "…" : "附加到消息"}</Text>
+                    </Pressable>
+                  </View>
+                )}
+              </View>
+            )}
+            {(layout.compact ? compactView === "preview" : true) && (
+              <View
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                  borderRadius: 6,
+                  backgroundColor: c.surface0,
+                }}
+              >
+                <ScrollView style={{ maxHeight: 340 }}>
+                  <View style={{ padding: 8 }}>
+                    <KbMarkdown text={previewBody(editMd)} c={c} />
+                  </View>
+                </ScrollView>
+              </View>
+            )}
+          </View>
+          <Text style={{ ...muted(c, 11), marginTop: 6 }}>
+            预览为近似渲染（引用编号等仅服务端转换）。附加到消息：在 composer 的 📎 附件（KB
+            笔记/来源）里点「刚选中：《…》」即把所选文字带进发给 agent 的消息。
           </Text>
-          <TextInput
-            value={editMd}
-            onChangeText={(v) => {
-              setEditMd(v);
-            }}
-            multiline
-            numberOfLines={16}
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={{ ...inputStyle(c), minHeight: 220, textAlignVertical: "top", fontSize: 12, fontFamily: "monospace" }}
-          />
           <View style={{ flexDirection: "row", gap: 8, marginTop: 8, alignItems: "center" }}>
             <View style={{ flex: 1 }}>
               <Text style={muted(c, 11)}>标题（同步 frontmatter.title）</Text>
@@ -546,8 +645,8 @@ function KbNoteBody({
         </View>
       )}
 
-      {/* 笔记正文：内置 Markdown 预览（服务端已剥 frontmatter 与 auto 标记、引用锚点已转编号） */}
-      <Markdown>{n.md}</Markdown>
+      {/* 笔记正文：Markdown 预览 + 原生表格（服务端已剥 frontmatter 与 auto 标记、引用锚点已转编号） */}
+      <KbMarkdown text={n.md} c={c} />
     </ScrollView>
   );
 }

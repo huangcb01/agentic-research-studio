@@ -1,9 +1,10 @@
 /** 知识库分类面板：分类树（新建/子分类/改名/移动/合并/锁定/重聚类）+ 条目移动 + 编译 Wiki。 */
 import { useQuery } from "@tanstack/react-query";
 import { useWorkspace, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
+import { KbMarkdown } from "./kb-markdown";
 import { chipBtn, chipText, card, inputStyle, muted, sectionTitle, useKbApi, type Colors } from "./kb-ui";
 
 interface CatNode {
@@ -384,7 +385,7 @@ export function KbCatsPanel({ theme, layout, workspaceId }: PluginWorkspacePanel
                     {(compileQ.error as Error)?.message ?? "加载失败"}
                   </Text>
                 )}
-                {compileQ.data && <Markdown>{(compileQ.data as { md: string }).md}</Markdown>}
+                {compileQ.data && <KbMarkdown text={(compileQ.data as { md: string }).md} c={c} />}
               </View>
             )}
           </View>

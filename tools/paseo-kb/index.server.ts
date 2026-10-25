@@ -13,6 +13,7 @@ import {
   radar,
   search,
   snapshot,
+  stage,
   webBaseRpc,
 } from "./server/kb";
 import {
@@ -28,6 +29,7 @@ import {
   kbRadar,
   kbSearch,
   kbSnapshot,
+  kbStage,
   kbWebBase,
 } from "./shared/kb";
 
@@ -36,8 +38,9 @@ export default function contribute(server: PluginServerContext) {
   registerHook(server);
   // ② 仪表盘数据（kbstat 快照）
   server.handle(kbSnapshot, snapshot);
-  // ③ 附件源检索（笔记 / 来源）
+  // ③ 附件源检索（笔记 / 来源 / 暂存选中）+ 选中暂存
   server.handle(kbSearch, search);
+  server.handle(kbStage, stage);
   // ④ UI 面板数据与动作（kbui：雷达 / 问答 / 入库 / 忽略 / 笔记）
   server.handle(kbRadar, radar);
   server.handle(kbQa, qa);

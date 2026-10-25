@@ -56,6 +56,19 @@ export const kbAttach = defineAttachmentSource({
   search: kbSearch,
 });
 
+// 暂存选中内容：笔记编辑区「附加到消息」→ 服务端暂存 30 分钟 →
+// 附件 picker（kb.search）顶部置顶展示，无需搜索词即可附加进 composer 消息。
+export const kbStage = defineRpc({
+  name: "kb.stage",
+  input: z.object({
+    repo: z.string(),
+    noteId: z.string(),
+    title: z.string(),
+    text: z.string().min(1),
+  }),
+  output: z.object({ ok: z.literal(true), label: z.string() }),
+});
+
 // ---------------- UI 面板数据源（kbui CLI） ----------------
 // 面板数据结构与 Web API 同源，字段较松散，用 unknown / passthrough 防御。
 

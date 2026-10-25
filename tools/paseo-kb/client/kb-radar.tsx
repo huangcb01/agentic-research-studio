@@ -8,10 +8,11 @@ import {
   useWorkspace,
   type PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
-import { Markdown, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { kbFeedback, kbIngest, kbJobs, kbQa, kbRadar } from "../shared/kb";
+import { KbMarkdown } from "./kb-markdown";
 import { card, chipBtn, chipText, muted, useKbApi } from "./kb-ui";
 
 interface RadarItem {
@@ -340,7 +341,7 @@ function RadarItem({
               </View>
             ) : (
               <View key={i} style={{ backgroundColor: c.surface2, borderRadius: 8, padding: 10 }}>
-                <Markdown>{m.content}</Markdown>
+                <KbMarkdown text={m.content} c={c} />
               </View>
             ),
           )}
