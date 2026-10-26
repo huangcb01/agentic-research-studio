@@ -58,6 +58,18 @@ function fileIcon(name: string): string {
 }
 
 
+/** 来源 chip 的短标题：多个来源共享 `XXX - ` 前缀时去掉它，避免截断后全部同名。 */
+function sourceChipLabel(s: { id: string; title?: string }, all: Array<{ id: string; title?: string }>): string {
+  const full = s.title || s.id;
+  let label = full;
+  const sep = full.indexOf(" - ");
+  if (sep > 0) {
+    const prefix = full.slice(0, sep + 3);
+    if (all.filter((x) => (x.title || "").startsWith(prefix)).length > 1) label = full.slice(prefix.length);
+  }
+  return label.length > 24 ? `${label.slice(0, 23)}…` : label;
+}
+
 // ---------------- 面板 ----------------
 
 export function KbNotesPanel({
@@ -119,9 +131,12 @@ export function KbNotesPanel({
   // 新建笔记表单
   const [newTitle, setNewTitle] = useState("");
   const [pickSrc, setPickSrc] = useState<Record<string, boolean>>({});
+  const [showAllSrcs, setShowAllSrcs] = useState(false);
   const [creating, setCreating] = useState(false);
   const srcs: Array<{ id: string; title?: string; status?: string }> =
     (srcsQ.data as { sources?: Array<{ id: string; title?: string; status?: string }> } | undefined)?.sources ?? [];
+  const visibleSrcs = showAllSrcs ? srcs : srcs.slice(0, 12);
+  const pickedSrcCount = Object.values(pickSrc).filter(Boolean).length;
 
   async function createNote() {
     const title = newTitle.trim() || "未命名笔记";
@@ -348,18 +363,32 @@ export function KbNotesPanel({
           style={{ ...inputStyle(c), marginBottom: 6 }}
         />
         {srcs.length > 0 && (
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
-            {srcs.slice(0, 12).map((s) => (
-              <Pressable
-                key={s.id}
-                accessibilityRole="button"
-                onPress={() => setPickSrc((m) => ({ ...m, [s.id]: !m[s.id] }))}
-                style={chipBtn(c, !!pickSrc[s.id])}
-              >
-                <Text style={chipText(c, !!pickSrc[s.id])}>{(s.title || s.id).slice(0, 18)}</Text>
-              </Pressable>
-            ))}
-          </View>
+          <>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6 }}>
+              <Text style={muted(c, 11)}>
+                选择来源（可多选{pickedSrcCount ? `，已选 ${pickedSrcCount}` : ""}）
+              </Text>
+              <View style={{ flex: 1 }} />
+              {srcs.length > 12 && (
+                <Pressable accessibilityRole="button" onPress={() => setShowAllSrcs((v) => !v)}>
+                  <Text style={{ color: c.accent, fontSize: 11 }}>{showAllSrcs ? "收起" : `全部 ${srcs.length} 个`}</Text>
+                </Pressable>
+              )}
+            </View>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
+              {visibleSrcs.map((s) => (
+                <Pressable
+                  key={s.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`选择来源：${s.title || s.id}`}
+                  onPress={() => setPickSrc((m) => ({ ...m, [s.id]: !m[s.id] }))}
+                  style={chipBtn(c, !!pickSrc[s.id])}
+                >
+                  <Text style={chipText(c, !!pickSrc[s.id])}>{sourceChipLabel(s, srcs)}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </>
         )}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Text style={muted(c, 11)}>生成走 AI（1-2 分钟）</Text>
