@@ -337,17 +337,6 @@ function RadarItem({
             <Text style={btnText(c.accentForeground)}>入库</Text>
           </Pressable>
         )}
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            const next = !figuresOpen;
-            setFiguresOpen(next);
-            if (next && !figureState) void loadFigures();
-          }}
-          style={btn(false)}
-        >
-          <Text style={btnText(c.foreground)}>{figuresOpen ? "收起论文图" : "论文图"}</Text>
-        </Pressable>
         {ignored ? (
           <Pressable disabled style={btn(true)}>
             <Text style={btnText(c.foregroundMuted)}>已忽略</Text>
@@ -357,6 +346,17 @@ function RadarItem({
             <Text style={btnText(c.foregroundMuted)}>忽略</Text>
           </Pressable>
         )}
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            const next = !figuresOpen;
+            setFiguresOpen(next);
+            if (next && !figureState) void loadFigures();
+          }}
+          style={btn(false)}
+        >
+          <Text style={btnText(c.foreground)}>{figuresOpen ? "收起图" : "图"}</Text>
+        </Pressable>
         {aid && (
           <Pressable
             accessibilityRole="button"
