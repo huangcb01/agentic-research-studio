@@ -21,6 +21,7 @@ interface RadarItem {
   authors?: string;
   published?: string;
   url?: string;
+  preview_data_url?: string;
   pdf_url?: string;
   score?: number;
   status?: string;
@@ -170,6 +171,11 @@ function RadarItem({
         items?: FigureItem[];
         error?: string;
       };
+      const initialData: Record<string, string> = {};
+      for (const fig of data.items ?? []) {
+        if (fig.filename && fig.preview_data_url) initialData[fig.filename] = fig.preview_data_url;
+      }
+      if (Object.keys(initialData).length) setFigureData((cur) => ({ ...initialData, ...cur }));
       setFigureState({ status: data.status ?? "error", items: data.items ?? [], error: data.error });
     } catch (e) {
       setFigureState({ status: "error", items: [], error: (e as Error).message });

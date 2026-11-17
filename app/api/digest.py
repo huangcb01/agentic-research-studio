@@ -79,8 +79,19 @@ def figures(rec_id: str):
         jid = base.launch("radar-figures", "--rec-id", rec_id, agent="radar-figures")
         return {"status": "processing", "rec_id": rec_id, "job_id": jid, "items": []}
     if state.get("status") == "ready":
+        from app.discovery import figures as figure_service
+
+        preview_count = 0
         for item in state.get("items", []):
             item["url"] = f"/api/digest/{rec_id}/figures/file/{item['filename']}"
+            if preview_count < 2:
+                path = figure_service.file_path(row["external_id"], item["filename"])
+                if path:
+                    try:
+                        item["preview_data_url"] = figure_service.preview_data_url(path)
+                        preview_count += 1
+                    except Exception:
+                        pass
     return state
 
 

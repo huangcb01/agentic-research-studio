@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -183,3 +184,17 @@ def file_path(external_id: str, filename: str) -> Path | None:
         return None
     p = _dir(external_id) / filename
     return p if p.is_file() else None
+
+
+def preview_data_url(path: Path) -> str:
+    """返回小尺寸 JPEG data URL，适合直接随面板列表传输。"""
+    import fitz
+
+    pix = fitz.Pixmap(str(path))
+    if pix.alpha:
+        pix = fitz.Pixmap(fitz.csRGB, pix)
+    if pix.width > 320:
+        scale = 320 / pix.width
+        pix = fitz.Pixmap(pix, 320, max(1, int(pix.height * scale)))
+    raw = pix.tobytes("jpeg", jpg_quality=50)
+    return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
