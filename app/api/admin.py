@@ -24,6 +24,7 @@ _EDITABLE = {
     "arxiv_categories", "digest_size", "arxiv_daily_limit", "embed_mode", "embed_model", "rerank_candidates",
     "radar_cron", "weekly_cron", "lint_cron", "s2_api_key",
     "radar_sources", "radar_ignore_globs", "push_feishu_webhook",
+    "arxiv_proxy", "arxiv_min_interval", "arxiv_retry_attempts", "arxiv_retry_max_delay", "arxiv_user_agent",
 }
 _OVERRIDE_PATH = None
 

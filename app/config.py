@@ -56,6 +56,13 @@ class Settings(BaseSettings):
     arxiv_categories: list[str] = ["cs.CL", "cs.LG", "cs.AI", "cs.IR"]
     digest_size: int = 8
     arxiv_daily_limit: int = 40
+    # arXiv 请求：可选显式 HTTP 代理（WSL 下例如 http://127.0.0.1:7897）。
+    # 为空时不设置显式代理；httpx 仍会按标准环境变量处理系统代理。
+    arxiv_proxy: str = ""
+    arxiv_min_interval: float = 5.0
+    arxiv_retry_attempts: int = 4
+    arxiv_retry_max_delay: float = 300.0
+    arxiv_user_agent: str = "AgenticKnowledgeBase/0.1 (personal research tool)"
     # 雷达多源（P2）：arxiv / openreview / biorxiv
     radar_sources: list[str] = ["arxiv"]
     # 忽略规则（glob，匹配标题或作者）

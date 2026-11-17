@@ -26,6 +26,67 @@ def test_parse_atom():
     assert ps[0]["pdf_url"] == "https://arxiv.org/pdf/2401.12345"
 
 
+def test_arxiv_429_uses_backoff_and_retries(monkeypatch):
+    calls = []
+    sleeps = []
+
+    class Response:
+        def __init__(self, status):
+            self.status_code = status
+            self.headers = {}
+            self.text = SAMPLE_ATOM
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    responses = iter([Response(429), Response(429), Response(200)])
+
+    def fake_get(url, **kwargs):
+        calls.append((url, kwargs))
+        return next(responses)
+
+    monkeypatch.setattr(arxiv.httpx, "get", fake_get)
+    monkeypatch.setattr(arxiv.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(arxiv.time, "monotonic", lambda: 0.0)
+    monkeypatch.setattr(arxiv.random, "uniform", lambda _a, _b: 0.0)
+    monkeypatch.setattr("app.config.settings.arxiv_min_interval", 0.0)
+    monkeypatch.setattr("app.config.settings.arxiv_retry_attempts", 3)
+    monkeypatch.setattr("app.config.settings.arxiv_retry_max_delay", 300.0)
+
+    r = arxiv._request("https://export.arxiv.org/api/query?x=1")
+    assert r.status_code == 200
+    assert len(calls) == 3
+    assert sleeps == [30.0, 60.0]
+
+
+def test_arxiv_request_passes_explicit_proxy(monkeypatch):
+    seen = {}
+
+    class Response:
+        status_code = 200
+        text = SAMPLE_ATOM
+
+        def __init__(self):
+            self.headers = {}
+
+        def raise_for_status(self):
+            pass
+
+    def fake_get(url, **kwargs):
+        seen.update(kwargs)
+        return Response()
+
+    monkeypatch.setattr(arxiv.httpx, "get", fake_get)
+    monkeypatch.setattr(arxiv.time, "monotonic", lambda: 0.0)
+    monkeypatch.setattr("app.config.settings.arxiv_min_interval", 0.0)
+    monkeypatch.setattr("app.config.settings.arxiv_proxy", "http://127.0.0.1:7897")
+
+    arxiv.fetch_by_id("2401.12345")
+    assert seen["proxy"] == "http://127.0.0.1:7897"
+    assert seen["trust_env"] is False
+
+
 def test_digest_run_and_feedback():
     # 造兴趣画像：先入一篇 LLM 对齐相关笔记
     res = pipeline.prepare(b"# LLM\n\nlarge language model alignment reward.\n", "seed.md")

@@ -72,14 +72,23 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
 
     prog(0.1, "构建兴趣画像")
     prof = profile.build_profile()
+    source_failures: list[str] = []
     if papers is None:
         prog(0.2, "抓取 arXiv")
         try:
             papers = srcs.fetch_all(settings.arxiv_categories, settings.arxiv_daily_limit)
         except Exception as e:
+            source_failures = [f"arxiv: {e}"]
+            papers = []
+        source_failures.extend(srcs.LAST_SOURCE_FAILURES)
+        if source_failures and not papers:
+            run_id = util.new_id("run_")
+            failure_log = "; ".join(dict.fromkeys(source_failures))
             db.x("INSERT INTO digest_runs(id, ts, count, profile_version, log) VALUES (?,?,?,?,?)",
-                 (util.new_id("run_"), util.utcnow(), 0, prof["version"], f"fetch failed: {e}"))
-            return {"run_id": "", "count": 0, "error": str(e), "profile_version": prof["version"]}
+                 (run_id, util.utcnow(), 0, prof["version"], failure_log))
+            prog(1.0, f"抓取失败：{failure_log[:160]}")
+            return {"run_id": run_id, "count": 0, "degraded": True,
+                    "error": failure_log, "profile_version": prof["version"]}
 
     scored = score_papers(papers, prof)
     top = scored[: settings.digest_size]
@@ -95,8 +104,9 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
             (util.new_id("rec_"), run_id, pid, p.get("score", 0),
              util.dumps({"tldr": tldr, "why_you": why}), "", "{}", util.utcnow()),
         )
+    run_log = "; ".join(dict.fromkeys(source_failures or srcs.LAST_SOURCE_FAILURES))
     db.x("INSERT INTO digest_runs(id, ts, count, profile_version, log) VALUES (?,?,?,?,?)",
-         (run_id, util.utcnow(), len(top), prof["version"], "; ".join(srcs.LAST_SOURCE_FAILURES)))
+         (run_id, util.utcnow(), len(top), prof["version"], run_log))
     prog(0.95, "推送")
     if top:
         try:
@@ -107,7 +117,7 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
         except Exception as e:
             log.warning("feishu push failed: %s", e)
     prog(1.0, "完成")
-    return {"run_id": run_id, "count": len(top), "profile_version": prof["version"]}
+    return {"run_id": run_id, "count": len(top), "degraded": bool(run_log), "profile_version": prof["version"]}
 
 
 def latest(limit: int = 20) -> dict:
@@ -127,7 +137,7 @@ def latest(limit: int = 20) -> dict:
         reasons = util.jloads(r["reasons"], {})
         items.append({**r, "tldr": reasons.get("tldr", ""), "why_you": reasons.get("why_you", ""),
                       "ingested": r["source_status"] if r.get("source_id") else ""})
-    return {"run": run, "items": items, "profile": profile.get()}
+    return {"run": run, "items": items, "degraded": bool((run.get("log") or "").strip()), "profile": profile.get()}
 
 
 def history(limit: int = 30) -> list[dict]:

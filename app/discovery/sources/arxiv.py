@@ -2,13 +2,112 @@
 
 from __future__ import annotations
 
+import logging
+import random
 import re
+import threading
+import time
 import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote
 
 import httpx
 
+from app.config import settings
+
 _NS = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
+log = logging.getLogger("kb.arxiv")
+_REQUEST_LOCK = threading.Lock()
+_LAST_REQUEST_AT = 0.0
+
+
+class ArxivUnavailable(RuntimeError):
+    """arXiv 暂时不可用；调用方应把它记录为来源失败，而不是当成空结果。"""
+
+
+def _throttle() -> None:
+    """串行化同一进程内的 arXiv 请求，避免并发任务触发共享出口限流。"""
+    global _LAST_REQUEST_AT
+    interval = max(0.0, float(settings.arxiv_min_interval))
+    with _REQUEST_LOCK:
+        wait = interval - (time.monotonic() - _LAST_REQUEST_AT)
+        if wait > 0:
+            time.sleep(wait)
+        _LAST_REQUEST_AT = time.monotonic()
+
+
+def _retry_after(value: str) -> float | None:
+    value = (value or "").strip()
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        try:
+            dt = parsedate_to_datetime(value)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return max(0.0, (dt.astimezone(UTC) - datetime.now(UTC)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+def _backoff(attempt: int, status: int, headers: dict) -> float:
+    """计算带抖动的退避；Retry-After 优先，避免 429 时快速连打。"""
+    retry = _retry_after(str(headers.get("retry-after", ""))) if status == 429 else None
+    if retry is None:
+        base = 30.0 if status == 429 else 5.0
+        retry = base * (2**attempt) + random.uniform(0.0, min(10.0, base))
+    return min(max(0.0, float(settings.arxiv_retry_max_delay)), max(3.0, retry))
+
+
+def _request(url: str, *, headers: dict | None = None, timeout: float = 60) -> httpx.Response:
+    """统一 arXiv 请求：限速、显式代理和可控退避重试。"""
+    attempts = max(1, int(settings.arxiv_retry_attempts))
+    proxy = (settings.arxiv_proxy or "").strip() or None
+    retryable = {408, 425, 429, 500, 502, 503, 504}
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        _throttle()
+        try:
+            r = httpx.get(
+                url,
+                headers=headers,
+                timeout=timeout,
+                follow_redirects=True,
+                proxy=proxy,
+                # 配置了显式代理时不再叠加 HTTP(S)_PROXY；未配置时保留 httpx 默认行为。
+                trust_env=not bool(proxy),
+            )
+        except httpx.TransportError as e:
+            last_error = e
+            if attempt >= attempts - 1:
+                raise ArxivUnavailable(f"network error after {attempts} attempts: {e}") from e
+            delay = _backoff(attempt, 503, {})
+            log.warning("arXiv network error; retry %d/%d in %.1fs: %s", attempt + 1, attempts - 1, delay, e)
+            time.sleep(delay)
+            continue
+
+        status = int(getattr(r, "status_code", 200))
+        if status in retryable:
+            if attempt >= attempts - 1:
+                try:
+                    r.raise_for_status()
+                except Exception as e:
+                    raise ArxivUnavailable(f"HTTP {status} after {attempts} attempts: {e}") from e
+                raise ArxivUnavailable(f"HTTP {status} after {attempts} attempts")
+            headers_ = getattr(r, "headers", {}) or {}
+            delay = _backoff(attempt, status, headers_)
+            log.warning("arXiv HTTP %s; retry %d/%d in %.1fs", status, attempt + 1, attempts - 1, delay)
+            time.sleep(delay)
+            continue
+        try:
+            r.raise_for_status()
+        except Exception as e:
+            raise ArxivUnavailable(f"HTTP error: {e}") from e
+        return r
+    raise ArxivUnavailable(f"request failed: {last_error or 'unknown error'}")
 
 
 def parse_atom(xml_text: str) -> list[dict]:
@@ -41,8 +140,7 @@ def fetch(categories: list[str], limit: int = 40) -> list[dict]:
         "https://export.arxiv.org/api/query?"
         f"search_query={quote(q)}&sortBy=submittedDate&sortOrder=descending&max_results={limit}"
     )
-    r = httpx.get(url, timeout=60, follow_redirects=True)
-    r.raise_for_status()
+    r = _request(url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=60)
     return parse_atom(r.text)
 
 
@@ -53,8 +151,7 @@ def search(query: str, limit: int = 10) -> list[dict]:
         "https://export.arxiv.org/api/query?"
         f"search_query={quote(q)}&sortBy=relevance&max_results={limit}"
     )
-    r = httpx.get(url, timeout=60, follow_redirects=True)
-    r.raise_for_status()
+    r = _request(url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=60)
     return parse_atom(r.text)
 
 
@@ -73,6 +170,5 @@ def version_info(arxiv_id: str) -> dict:
 
 def fetch_by_id(arxiv_id: str) -> list[dict]:
     url = f"https://export.arxiv.org/api/query?id_list={arxiv_id}"
-    r = httpx.get(url, timeout=30, follow_redirects=True)
-    r.raise_for_status()
+    r = _request(url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=30)
     return parse_atom(r.text)
