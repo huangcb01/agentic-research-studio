@@ -114,8 +114,20 @@ def figure_data(rec_id: str, filename: str):
     path = figure_service.file_path(row["external_id"], filename)
     if not path:
         raise HTTPException(404, "figure not found")
-    mime = mimetypes.guess_type(path.name)[0] or "image/png"
-    data = base64.b64encode(path.read_bytes()).decode("ascii")
+    # Paseo 的 React Native Image 对超大的 PNG data URL 解码不稳定；返回 JPEG
+    # 缩略数据，仍保留原始 PNG 文件接口供下载。
+    try:
+        import fitz
+
+        pix = fitz.Pixmap(str(path))
+        if pix.alpha:
+            pix = fitz.Pixmap(fitz.csRGB, pix)
+        raw = pix.tobytes("jpeg", jpg_quality=72)
+        mime = "image/jpeg"
+    except Exception:
+        raw = path.read_bytes()
+        mime = mimetypes.guess_type(path.name)[0] or "image/png"
+    data = base64.b64encode(raw).decode("ascii")
     return {"data_url": f"data:{mime};base64,{data}"}
 
 
