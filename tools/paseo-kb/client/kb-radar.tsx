@@ -10,8 +10,8 @@ import {
 } from "@getpaseo/plugin/client";
 import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
-import { kbFeedback, kbIngest, kbJobs, kbQa, kbRadar } from "../shared/kb";
+import { Image, Pressable, ScrollView, Text, View } from "react-native";
+import { kbFeedback, kbIngest, kbJobs, kbQa, kbRadar, kbWebBase } from "../shared/kb";
 import { KbMarkdown } from "./kb-markdown";
 import { card, chipBtn, chipText, inputStyle, muted, useKbApi } from "./kb-ui";
 
@@ -35,6 +35,16 @@ interface QaMsg {
   role: string;
   content: string;
   ts?: string;
+}
+
+interface FigureItem {
+  kind?: string;
+  page?: number;
+  caption?: string;
+  filename?: string;
+  url?: string;
+  width?: number;
+  height?: number;
 }
 
 function extractArxivId(it: RadarItem): string {
@@ -124,6 +134,8 @@ function RadarItem({
     void openExternalUrl(url);
   }
   const qaRpc = useRpc(kbQa);
+  const webBaseRpc = useRpc(kbWebBase);
+  const api = useKbApi(repo);
   const toast = useToast();
   const paseo = usePaseo();
   const [expanded, setExpanded] = useState(false);
@@ -132,6 +144,9 @@ function RadarItem({
   const [askText, setAskText] = useState("");
   const [thinking, setThinking] = useState(false);
   const [agentBusy, setAgentBusy] = useState(false);
+  const [figuresOpen, setFiguresOpen] = useState(false);
+  const [figureState, setFigureState] = useState<{ status: string; items?: FigureItem[]; error?: string } | null>(null);
+  const [figureBase, setFigureBase] = useState("");
 
   const c = theme.colors;
   const done = item.ingested === "ready";
@@ -148,6 +163,39 @@ function RadarItem({
       opacity: disabled ? 0.45 : 1,
     }) as const;
   const btnText = (color: string) => ({ color, fontSize: 14, fontWeight: "600" as const });
+
+  async function loadFigures() {
+    try {
+      const data = (await api(`/api/digest/${encodeURIComponent(item.id)}/figures`)) as {
+        status?: string;
+        items?: FigureItem[];
+        error?: string;
+      };
+      if (data.status === "ready") {
+        const { base } = await webBaseRpc({ repo });
+        setFigureBase(base);
+      }
+      setFigureState({ status: data.status ?? "error", items: data.items ?? [], error: data.error });
+    } catch (e) {
+      setFigureState({ status: "error", items: [], error: (e as Error).message });
+    }
+  }
+
+  useEffect(() => {
+    if (!figuresOpen || figureState?.status !== "processing") return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      if (stopped) return;
+      await loadFigures();
+      if (!stopped) timer = setTimeout(poll, 2000);
+    };
+    timer = setTimeout(poll, 2000);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [figuresOpen, figureState?.status]);
 
   async function toggleAsk() {
     const next = !expanded;
@@ -289,6 +337,17 @@ function RadarItem({
             <Text style={btnText(c.accentForeground)}>入库</Text>
           </Pressable>
         )}
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            const next = !figuresOpen;
+            setFiguresOpen(next);
+            if (next && !figureState) void loadFigures();
+          }}
+          style={btn(false)}
+        >
+          <Text style={btnText(c.foreground)}>{figuresOpen ? "收起论文图" : "论文图"}</Text>
+        </Pressable>
         {ignored ? (
           <Pressable disabled style={btn(true)}>
             <Text style={btnText(c.foregroundMuted)}>已忽略</Text>
@@ -319,6 +378,38 @@ function RadarItem({
           </Pressable>
         )}
       </View>
+
+      {figuresOpen && (
+        <View style={{ marginTop: 8, borderTopWidth: 1, borderTopColor: c.border, paddingTop: 8 }}>
+          {figureState?.status === "processing" && (
+            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>论文图正在后台准备，完成后会自动显示…</Text>
+          )}
+          {figureState?.status === "error" && (
+            <Text style={{ color: c.statusDanger, fontSize: 13 }}>{figureState.error || "论文图提取失败"}</Text>
+          )}
+          {figureState?.status === "ready" && !figureState.items?.length && (
+            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>PDF 中未找到可提取的候选图。</Text>
+          )}
+          {!!figureState?.items?.length && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {figureState.items.map((fig, i) => (
+                <View key={`${fig.filename}-${i}`} style={{ width: 260 }}>
+                  {figureBase && fig.url && (
+                    <Image
+                      source={{ uri: `${figureBase}${fig.url}` }}
+                      resizeMode="contain"
+                      style={{ width: 260, height: 180, backgroundColor: c.surface2, borderRadius: 6 }}
+                    />
+                  )}
+                  <Text style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 4 }} numberOfLines={3}>
+                    {fig.caption || `${fig.kind === "page" ? "图注页" : "图像"} · 第 ${fig.page ?? "?"} 页`}
+                  </Text>
+                </View>
+              ))}
+            </ScrollView>
+          )}
+        </View>
+      )}
 
       {expanded && (
         <View

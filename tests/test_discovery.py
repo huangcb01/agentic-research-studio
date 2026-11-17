@@ -98,6 +98,22 @@ def test_feedback_does_not_rebuild_profile_synchronously(monkeypatch):
     assert db.one("SELECT status FROM recommendations WHERE id=?", (rec["id"],))["status"] == "ignored"
 
 
+def test_figure_extraction_collects_caption_page(tmp_path, monkeypatch):
+    import fitz
+
+    from app.discovery import figures
+
+    monkeypatch.setattr("app.config.settings.data_dir", str(tmp_path / "data"))
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((60, 80), "Figure 1: Method overview")
+    pdf = doc.tobytes()
+    doc.close()
+    out = figures._extract_pdf(pdf, "figure-test", "rec-test")
+    assert out["status"] == "ready"
+    assert out["items"] and out["items"][0]["kind"] == "page"
+
+
 def test_digest_run_and_feedback():
     # 造兴趣画像：先入一篇 LLM 对齐相关笔记
     res = pipeline.prepare(b"# LLM\n\nlarge language model alignment reward.\n", "seed.md")

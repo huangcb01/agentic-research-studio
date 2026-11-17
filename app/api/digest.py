@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 
 from app.core import db, tasks, util
 from app.discovery import digest, profile
@@ -53,6 +54,47 @@ def feedback(body: dict):
         return digest.feedback(body["rec_id"], body["status"], body.get("terms"), body.get("note", ""))
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+
+
+@router.get("/{rec_id}/figures")
+def figures(rec_id: str):
+    """按需提取论文 PDF 中的候选图，首次访问异步下载和解析。"""
+    row = db.one(
+        "SELECT r.id, p.external_id, p.pdf_url FROM recommendations r JOIN papers p ON p.id=r.paper_id WHERE r.id=?",
+        (rec_id,),
+    )
+    if not row:
+        raise HTTPException(404, "recommendation not found")
+    from app.discovery import figures as figure_service
+
+    state = figure_service.status(row["external_id"], rec_id)
+    if state.get("status") == "idle":
+        if not row.get("pdf_url"):
+            return {"status": "error", "rec_id": rec_id, "error": "论文没有 PDF 地址", "items": []}
+        from app.workers import base
+
+        jid = base.launch("radar-figures", "--rec-id", rec_id, agent="radar-figures")
+        return {"status": "processing", "rec_id": rec_id, "job_id": jid, "items": []}
+    if state.get("status") == "ready":
+        for item in state.get("items", []):
+            item["url"] = f"/api/digest/{rec_id}/figures/file/{item['filename']}"
+    return state
+
+
+@router.get("/{rec_id}/figures/file/{filename}")
+def figure_file(rec_id: str, filename: str):
+    row = db.one(
+        "SELECT p.external_id FROM recommendations r JOIN papers p ON p.id=r.paper_id WHERE r.id=?",
+        (rec_id,),
+    )
+    if not row:
+        raise HTTPException(404, "recommendation not found")
+    from app.discovery import figures as figure_service
+
+    path = figure_service.file_path(row["external_id"], filename)
+    if not path:
+        raise HTTPException(404, "figure not found")
+    return FileResponse(path)
 
 
 @router.get("/profile")

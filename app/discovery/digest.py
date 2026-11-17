@@ -72,6 +72,7 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
 
     prog(0.1, "构建兴趣画像")
     prof = profile.build_profile()
+    fetched_from_source = papers is None
     source_failures: list[str] = []
     if papers is None:
         prog(0.2, "抓取 arXiv")
@@ -116,6 +117,15 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
              util.dumps({"tldr": tldr, "why_you": why}), "", "{}", util.utcnow()),
         )
         rec_ids.append(rec_id)
+    # 图像提取在独立 worker 中预取；雷达主任务不等待 PDF 下载，用户展开时通常已有缓存。
+    if rec_ids and fetched_from_source:
+        try:
+            from app.workers import base
+
+            for rec_id in rec_ids:
+                base.launch("radar-figures", "--rec-id", rec_id, agent="radar-figures")
+        except Exception as e:
+            log.warning("figure prefetch launch failed: %s", e)
     run_log = "; ".join(dict.fromkeys(source_failures or srcs.LAST_SOURCE_FAILURES))
     db.x("INSERT INTO digest_runs(id, ts, count, profile_version, log) VALUES (?,?,?,?,?)",
          (run_id, util.utcnow(), len(top), prof["version"], run_log))
