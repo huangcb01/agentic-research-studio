@@ -134,21 +134,11 @@ def _extract_pdf(data: bytes, external_id: str, rec_id: str) -> dict:
     items: list[dict] = []
     seen_xrefs: set[int] = set()
     image_index = 0
-    page_index = 0
     try:
         for pno, page in enumerate(doc):
             text = page.get_text("text") or ""
             captions = [line.strip() for line in text.splitlines() if _CAPTION_RE.match(line)]
             caption = " ".join(captions[:2])[:260]
-            if caption and page_index < 30:
-                pix = page.get_pixmap(matrix=fitz.Matrix(1.35, 1.35), alpha=False)
-                filename = f"page-{pno + 1}.png"
-                pix.save(str(out_dir / filename))
-                items.append({
-                    "kind": "page", "page": pno + 1, "caption": caption,
-                    "filename": filename, "width": pix.width, "height": pix.height,
-                })
-                page_index += 1
             for image in page.get_images(full=True):
                 if len(items) >= _MAX_ITEMS:
                     break

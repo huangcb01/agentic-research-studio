@@ -81,6 +81,8 @@ def figures(rec_id: str):
     if state.get("status") == "ready":
         from app.discovery import figures as figure_service
 
+        # 旧缓存可能包含“图注所在整页”的兜底项；雷达只展示真正提取出的图片。
+        state["items"] = [x for x in state.get("items", []) if x.get("kind") == "image"]
         preview_count = 0
         for item in state.get("items", []):
             item["url"] = f"/api/digest/{rec_id}/figures/file/{item['filename']}"
