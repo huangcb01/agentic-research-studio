@@ -1,4 +1,4 @@
-"""管理 API：设置（运行时覆盖 + 持久化）、重建索引、同步状态/消解/回滚、事件、登录。"""
+"""管理 API：设置（运行时覆盖 + 持久化）、重建索引、同步状态/消解/回滚与事件。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import logging
 from fastapi import APIRouter, HTTPException
 
 from app.config import settings
-from app.core import auth, db, paths, tasks
+from app.core import db, paths, tasks
 from app.sync import gitnotes, rebuild
 
 router = APIRouter()
@@ -16,15 +16,15 @@ log = logging.getLogger("kb.admin")
 
 # 敏感键：含凭据的键一律脱敏后返回，防明文经 API 响应外泄
 _MASKED = {
-    "llm_strong_api_key", "llm_cheap_api_key", "vision_api_key", "smtp_password", "auth_password",
+    "llm_strong_api_key", "llm_cheap_api_key", "vision_api_key", "smtp_password",
     "s2_api_key", "push_feishu_webhook",
 }
 # 注意：is_primary 不可编辑——主从必须是每机 .env 配置，写进同步的 settings.json 会造成双主
 _EDITABLE = {
-    "arxiv_categories", "digest_size", "arxiv_daily_limit", "embed_mode", "embed_model", "rerank_candidates",
-    "radar_cron", "weekly_cron", "lint_cron", "s2_api_key",
+    "arxiv_categories", "digest_size", "arxiv_daily_limit", "radar_lookback_days", "arxiv_proxy", "arxiv_min_interval",
+    "arxiv_retry_attempts", "arxiv_retry_max_delay", "arxiv_user_agent", "embed_mode", "embed_model", "rerank_candidates",
+    "radar_cron", "weekly_cron", "lint_cron", "version_check_cron", "s2_api_key",
     "radar_sources", "radar_ignore_globs", "push_feishu_webhook",
-    "arxiv_proxy", "arxiv_min_interval", "arxiv_retry_attempts", "arxiv_retry_max_delay", "arxiv_user_agent",
 }
 _OVERRIDE_PATH = None
 
@@ -36,8 +36,8 @@ def _override_file():
 def load_overrides() -> None:
     """只应用 _EDITABLE 白名单内的运行时覆盖。
 
-    settings.json 参与同步（Syncthing 可能带回对端版本），auth_enabled / data_dir / is_primary
-    等非白名单键不得借此生效——否则同步文件就能关掉认证或造成双主。
+    settings.json 参与同步（Syncthing 可能带回对端版本），data_dir / is_primary
+    等非白名单键不得借此生效，避免同步文件改变每台机器的本地运行边界。
     """
     p = _override_file()
     if not p.exists():
@@ -100,11 +100,34 @@ def sync_status():
     return {
         "has_repo": gitnotes.has_repo(),
         "dirty": bool(gitnotes.status_porcelain()),
-        "conflicts": [p.name for p in gitnotes.detect_conflicts()],
+        "conflicts": [p.relative_to(gitnotes.repo_dir()).as_posix() for p in gitnotes.detect_conflicts()],
         "head": gitnotes.last_commit_hash(),
     }
 
 
+@router.get("/sync/conflict")
+def sync_conflict(rel: str = ""):
+    """返回单个 Syncthing 冲突的三方文本，供 Paseo 面板预览。"""
+    from pathlib import Path
+
+    rel = (rel or "").lstrip("/")
+    if not rel or ".." in Path(rel).parts:
+        raise HTTPException(400, "invalid conflict path")
+    repo = gitnotes.repo_dir().resolve()
+    conflict = (repo / rel).resolve()
+    if repo not in conflict.parents or not conflict.is_file() or ".git" in conflict.parts:
+        raise HTTPException(404, "conflict not found")
+    main = gitnotes.main_path_of(conflict)
+    if not main.is_file():
+        raise HTTPException(404, "conflict main file not found")
+    main_rel = main.relative_to(repo).as_posix()
+    return {
+        "rel": rel,
+        "main_rel": main_rel,
+        "base": gitnotes.base_content(main_rel),
+        "ours": main.read_text(encoding="utf-8", errors="replace"),
+        "theirs": conflict.read_text(encoding="utf-8", errors="replace"),
+    }
 @router.post("/sync/absorb")
 def sync_absorb():
     return {"absorbed": gitnotes.absorb_peer_changes()}
@@ -190,13 +213,3 @@ def stats():
             "conflict_files": len([p for p in notes_dir.rglob("*.conflict-*") if p.is_file()]) if notes_dir.exists() else 0,
         }
     }
-
-
-@router.post("/login")
-def login(body: dict):
-    tok = auth.login(body.get("password", ""))
-    if tok is None:
-        raise HTTPException(401, "bad password")
-    if tok == "disabled":
-        return {"token": "", "note": "auth disabled"}
-    return {"token": tok}

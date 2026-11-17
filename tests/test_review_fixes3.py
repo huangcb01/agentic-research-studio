@@ -116,30 +116,6 @@ def test_netguard_fetch_public_follows_public_redirect(monkeypatch):
     assert r.content == b"OK"
 
 
-def test_research_pdf_redirect_blocked(monkeypatch):
-    """research 下载 pdf_url 也须逐跳校验（与 add_url 同一深度）。"""
-    import app.agents.research as R
-
-    calls: list[str] = []
-
-    def fake_get(url, **kw):
-        calls.append(url)
-        if url.startswith("http://93.184.216.34"):
-            if kw.get("follow_redirects"):
-                calls.append("http://127.0.0.1:9999/steal")
-                return _R(200, {"content-type": "application/pdf"}, b"SECRET")
-            return _R(302, {"location": "http://127.0.0.1:9999/steal"})
-        raise AssertionError(f"directly fetched non-public URL: {url}")
-
-    monkeypatch.setattr(httpx, "get", fake_get)
-    papers = [{"external_id": "s2:r3", "title": "t", "authors": "", "abstract": "",
-               "url": "https://x/p", "pdf_url": "http://93.184.216.34/p.pdf"}]
-    new = R._ingest_papers(papers)
-    assert new == []
-    assert not any("127.0.0.1" in c for c in calls), f"跟随重定向落到内网: {calls}"
-    assert db.q("SELECT action FROM events WHERE action='research-ingest-fail'")
-
-
 # ---------------- P1-4 openreview categories ----------------
 
 

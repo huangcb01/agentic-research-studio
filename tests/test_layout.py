@@ -8,8 +8,7 @@ from __future__ import annotations
 
 import hashlib
 
-from app.core import db, paths
-from app.core import store
+from app.core import db, paths, store
 from app.notes import service
 
 
@@ -122,7 +121,7 @@ def test_migration_tolerates_stale_db_and_consolidates_stray_dirs():
     只修 DB 并合并清理残留目录，不新建带后缀的目录。"""
     from app.core import layout
 
-    sid, note_id = _ingest_text()
+    _sid, note_id = _ingest_text()
     cur_dir = _note_dir(note_id)
     md_rel = db.one("SELECT md_path FROM notes WHERE id=?", (note_id,))["md_path"]
     stale_name = cur_dir.name + "_zzzz99"
@@ -179,7 +178,7 @@ def test_ingest_places_file_in_note_dir_with_original_name():
     assert d.name == service.friendly_note_name(title, note_id)
     p = d / "layout-doc.md"
     assert p.is_file()
-    assert p.read_bytes() == "# 布局测试 layout-doc.md\n\n正文内容。\n".encode("utf-8")
+    assert p.read_bytes() == "# 布局测试 layout-doc.md\n\n正文内容。\n".encode()
     # md 文件名 = 标题
     md = service.note_path(note_id)
     assert md.parent == d and md.suffix == ".md"
@@ -211,7 +210,7 @@ def test_ingest_retry_idempotent_placement():
     """失败重跑（复用既有笔记）不破坏已落位的原件。"""
     from app.ingest import pipeline
 
-    data = "# 重试\n\n正文。\n".encode("utf-8")
+    data = "# 重试\n\n正文。\n".encode()
     prepared = pipeline.prepare(data, "retry-doc.md")
     sid = prepared["source_id"]
     note = service.create_note("重试笔记", [sid])
@@ -413,15 +412,13 @@ def test_import_note_follows_peer_title_rename():
     assert service.read_note(note_id) != ""
 
 
-def test_strip_note_anchors_migration_idempotent():
-    """v11：笔记不再带来源片段锚点 → 剥离正文里已存在的历史锚点，幂等。"""
+def test_note_anchors_are_preserved_on_layout_migration():
+    """布局迁移不应删除用户或 AI 写入的出处锚点。"""
     from app.core import layout
 
     sid, note_id = _ingest_text()
     md = service.read_note(note_id) + f"\n\n见原文引用 `[[@src:{sid}#0]]`\n"
     service.persist_note(note_id, md, "user")  # 用户路径不剥离（可手动粘贴）
-    assert layout._strip_note_anchors() == 1
-    assert "[[@src:" not in service.read_note(note_id)
-    assert db.q("SELECT id FROM anchors WHERE note_id=?", (note_id,)) == []
-    # 幂等：再跑是零操作
+    assert layout._strip_note_anchors() == 0
+    assert "[[@src:" in service.read_note(note_id)
     assert layout._strip_note_anchors() == 0

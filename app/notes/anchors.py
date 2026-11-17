@@ -11,6 +11,7 @@ from app.core import db
 from app.core.util import seg_id
 
 ANCHOR_RE = re.compile(r"\[\[@src:([A-Za-z0-9_\-]+)#(\d+)\]\]")
+ANCHOR_DECORATED_RE = re.compile(r"`?\[\[@src:([A-Za-z0-9_\-]+)#(\d+)\]\]`?")
 
 
 def extract(md: str) -> list[dict]:
@@ -29,6 +30,23 @@ def extract(md: str) -> list[dict]:
 def strip(md: str) -> str:
     # 锚点常被包成行内代码 `` `[[@src:...]]` ``：装饰反引号与本体一起删，避免留空围栏
     return re.sub(r"`?\[\[@src:[A-Za-z0-9_\-]+#\d+\]\]`?", "", md or "")
+
+
+def sanitize(md: str, source_ids: list[str]) -> str:
+    """保留能够落到当前来源片段的锚点，删除模型幻觉出的来源/段号。"""
+    allowed = set(source_ids or [])
+
+    def repl(m: re.Match[str]) -> str:
+        sid, raw_seq = m.group(1), m.group(2)
+        try:
+            seq = int(raw_seq)
+        except ValueError:
+            return ""
+        if sid not in allowed or not db.one("SELECT id FROM segments WHERE source_id=? AND seq=?", (sid, seq)):
+            return ""
+        return m.group(0)
+
+    return ANCHOR_DECORATED_RE.sub(repl, md or "")
 
 
 def resolve(md: str) -> list[dict]:

@@ -6,33 +6,35 @@
 
 1. **MCP 注入钩子**（`agent.create` 前置）
    - 工作区 cwd 在 KB 仓库内（向上找到 `app/mcp.py`）时，自动注入 `kb` stdio MCP server；
-   - 从 KB `.env` 读 `KB_MCP_WRITABLE` / `KB_MCP_TOKEN`：开启且解析成功才向 MCP 子进程注入 token（写工具门控），否则 MCP 只读；
+   - 从 KB `.env` 读 `KB_MCP_WRITABLE` / `KB_MCP_TOKEN`：个人模式只需显式开启 `KB_MCP_WRITABLE`，token 仅作为可选的外部 agent 进程间门控；
    - 显式传 `PYTHONPATH`（仓库根）与 `KB_DATA_DIR`（.env 值绝对化），cwd 不受 provider 归一化影响；
    - `toolPolicy.preapproved` 预批准全部 `kb_*` 工具（免逐次询问；写权限仍由 KB 侧 token 把关）。
 
 2. **知识库统一面板**（「知识库」tab，`locations: ["workspace", "explorer"]`）
    - 两个位置都能打开：右侧边栏（Explorer）或主窗口「新建标签页」——按布局需要任选；
-   - 3 个旧 tab（知识库/KB 雷达/KB 笔记）已收敛为本面板，若还留着直接关闭；
-   - 数据通道双轨：Web 服务在跑时走本地 REST（`/api/notes`、`/api/digest/latest`、`/api/jobs`、`/api/admin/stats` 等，5~15ms），服务未运行时自动回退 `uv run app.kbui/kbstat` 子进程（~1s）；
-   - 三个 section 常驻挂载（display 切换）：切换零延迟，雷达问答/入库中状态不丢；
-   - 面板内「雷达 / 笔记 / 总览」三个 section 切换，激活 section 与选中笔记经 `useTabState` 持久化（关 tab / 重启应用后恢复）；
-   - **总览 section**：数据源 `python -m app.kbstat`（不依赖 uvicorn 运行）：服务探活 / 来源·笔记·片段·分类计数 / 同步冲突 / 最新雷达 Top5 / 最近任务 / 最近事件；30s 自动刷新 + 手动刷新；
-   - **雷达 section**：
-     - 最新雷达推荐：评分 / 标题 / 作者 / TL;DR / 推荐理由，60s 自动刷新；
+   - 3 个旧 tab（知识库/论文雷达/KB 笔记）已收敛为本面板，若还留着直接关闭；
+   - 数据通道以本地 REST 为主；总览、雷达、笔记等只读路径在服务未运行时可回退 CLI，写操作会先静默启动本地后台；
+   - 所有 section 常驻挂载（display 切换）：切换零延迟，雷达问答/入库中状态不丢；
+   - 面板内「论文雷达 / 来源 / 笔记 / 分类 / 搜索 / 体检 / 设置 / 任务 / 总览」切换，激活 section 与选中笔记经 `useTabState` 持久化；
+   - Agent composer 支持 `/research <问题>`，向当前 agent 注入深度研究 skill，由 agent 使用知识库 MCP 和可用网络工具完成研究并写入研究笔记；
+   - AI 论文深度研究 skill 位于工作区 `.agents/skills/ai-paper-research/`，包含来源规则、检索参考、综述流程和可复用脚本；
+   - **总览 section**：数据源 `python -m app.kbstat`（不依赖 uvicorn 运行）：服务探活 / 来源·笔记·片段·分类计数 / 同步冲突 / 最新论文雷达 Top5 / 最近任务 / 最近事件；30s 自动刷新 + 手动刷新；
+   - **论文雷达 section**：
+     - 最新论文雷达推荐：评分 / 标题 / 作者 / TL;DR / 推荐理由，60s 自动刷新；
      - 每条动作，状态与 Web 一致：
        - 「问答」展开多轮追问框（服务端持久会话，入库后回答自动引用该论文全文片段；消息用宿主 Markdown 组件渲染）；
        - 「问 agent ↗」带论文上下文（标题/摘要/入库状态 + 面板内已有问答）创建一个临时 Paseo agent（`opencode/newapi/qwen3.8-27b`，build 模式，auto_accept，label `kb:paper-qa`），并直接打开其会话——深读对话在 agent 自己的 UI 里进行（原生多轮、工具调用透明、可全文检索核验；cwd=KB 仓库故自动注入 kb_* MCP），面板不做桥接；
        - 「入库」= Web 的 `POST /api/sources/arxiv`（failed 来源自动转重试；已入库/入库中按钮禁用），任务每 4s 轮询，完成后自动刷新状态；
-       - 「忽略」= 推荐反馈（已忽略按钮禁用）。
-     - 写门控：入库动作要求 KB `.env` 的 `KB_MCP_WRITABLE=1` + `KB_MCP_TOKEN`，否则提示关闭；
+       - 「忽略」= 隐藏当前推荐；“入库”才会下载全文并生成可检索的来源/笔记。兴趣主题固定在画像区域完成，不在每篇论文卡片上重复提供“收藏/拉黑”。
+   - 写门控：个人 Paseo 工作区只需 KB `.env` 的 `KB_MCP_WRITABLE=1`；`KB_MCP_TOKEN` 仅作为外部 agent 的可选进程间门控，不提供登录；
    - **笔记 section**：
      - 笔记列表（按更新时间）→ 详情 Markdown 预览（宿主 Markdown 组件；frontmatter / auto 区块标记已剥离）；
      - 「在 Paseo 编辑器打开」：渲染工作区文件链接（`data/notes/<id>/note.md`），点击由宿主在文件标签打开——主区分屏后把文件 tab 拖到右窗格，即「Agent 对话｜笔记」并排，Markdown 面板切 Source 视图就是 Paseo 编辑器，Ctrl/Cmd+S 保存；
-     - 「在 Web 打开」：Electron 宿主开工作区浏览器标签，其它平台开系统浏览器。
+   - 「打开原件」：Electron 宿主开工作区浏览器标签，其它平台开系统浏览器。
 
 3. **附件源**（composer 附件菜单「KB 笔记 / 来源」）
    - 检索走 `app.kbstat search`（笔记全文快照 / 来源片段摘录），服务端从 daemon workspace 列表自动发现 KB 仓库；
-   - 附件 URL 指向 Tailscale 可达的 Web 界面（`/#/notes/<id>`）。
+   - 附件 URL 指向本机后台的原件/笔记接口。
 
 ## 推荐布局
 
@@ -54,4 +56,4 @@ paseo plugin ls / paseo plugin logs paseo-kb
 
 - Paseo 0.13+：workspace 面板统一 props（`tab`/`useTabState`）、面板 `locations: ["explorer"]`（右侧边栏）、宿主 `Markdown`（工作区文件链接行为）、`useToast`、宿主 `TextInput`
 - KB 侧：`app/mcp.py`（MCP server）、`app/kbstat.py`（状态 CLI）、`app/kbui.py`（面板数据/动作 CLI）、`app/workers/`（detached 任务）
-- 主机：`uv`（daemon PATH 内）、`tailscale`（附件 URL，缺失时回退 127.0.0.1）
+- 主机：`uv`（daemon PATH 内）；个人模式附件和原件链接固定走 `127.0.0.1`

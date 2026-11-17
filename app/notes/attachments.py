@@ -202,10 +202,7 @@ def relocate_canonical(note_id: str, source_id: str) -> None:
         "WHERE je.value = ? AND n.id != ? ORDER BY n.updated_at DESC LIMIT 1",
         (source_id, note_id),
     )
-    if other:
-        target_dir = note_dir_of(other["id"])
-    else:
-        target_dir = paths.unfiled_dir(source_id)
+    target_dir = note_dir_of(other["id"]) if other else paths.unfiled_dir(source_id)
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / f["filename"]
     if target.exists():

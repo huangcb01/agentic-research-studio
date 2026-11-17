@@ -122,38 +122,37 @@ class LLM:
         finish: str | None = None
         usage: dict = {}
         # read 超时=两个 chunk 之间的最大间隔（上游持续出 token 就不会触发）
-        with httpx.Client(timeout=httpx.Timeout(600.0, connect=10.0)) as client:
-            with client.stream("POST", url, headers=headers, json=body) as r:
-                r.raise_for_status()
-                for line in r.iter_lines():
-                    line = line.strip()
-                    if not line.startswith("data:"):
-                        continue
-                    payload = line[len("data:"):].strip()
-                    if not payload or payload == "[DONE]":
-                        continue
-                    try:
-                        d = json.loads(payload)
-                    except json.JSONDecodeError:
-                        continue
-                    if d.get("usage"):
-                        usage = d["usage"]
-                    choices = d.get("choices") or []
-                    if not choices:
-                        continue
-                    ch = choices[0]
-                    if ch.get("finish_reason"):
-                        finish = ch["finish_reason"]
-                    delta = ch.get("delta") or {}
-                    if delta.get("content"):
-                        content_parts.append(delta["content"])
-                    for tc in delta.get("tool_calls") or []:
-                        slot = tool_parts.setdefault(tc.get("index", 0), {"name": "", "arguments": ""})
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            slot["name"] += fn["name"]
-                        if fn.get("arguments"):
-                            slot["arguments"] += fn["arguments"]
+        with httpx.Client(timeout=httpx.Timeout(600.0, connect=10.0)) as client, client.stream("POST", url, headers=headers, json=body) as r:
+            r.raise_for_status()
+            for line in r.iter_lines():
+                line = line.strip()
+                if not line.startswith("data:"):
+                    continue
+                payload = line[len("data:"):].strip()
+                if not payload or payload == "[DONE]":
+                    continue
+                try:
+                    d = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+                if d.get("usage"):
+                    usage = d["usage"]
+                choices = d.get("choices") or []
+                if not choices:
+                    continue
+                ch = choices[0]
+                if ch.get("finish_reason"):
+                    finish = ch["finish_reason"]
+                delta = ch.get("delta") or {}
+                if delta.get("content"):
+                    content_parts.append(delta["content"])
+                for tc in delta.get("tool_calls") or []:
+                    slot = tool_parts.setdefault(tc.get("index", 0), {"name": "", "arguments": ""})
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["name"] += fn["name"]
+                    if fn.get("arguments"):
+                        slot["arguments"] += fn["arguments"]
         if not content_parts and not tool_parts and finish is None:
             raise RuntimeError("LLM 流式响应为空")
         tool_calls = [
@@ -202,18 +201,17 @@ class MockLLM:
             return LLMResult(content=json.dumps({"category": _mock_assign(user)}, ensure_ascii=False))
         if agent == "TLDR":
             return LLMResult(content=_mock_tldr(user))
+        if agent == "PROFILE_SUMMARY":
+            return LLMResult(content=json.dumps({
+                "keywords": _mock_profile_keywords(user),
+                "summary": "（mock）画像基于论文标题与摘要生成。",
+            }, ensure_ascii=False))
         if agent == "WHY_YOU":
             return LLMResult(content=_mock_why_you(user))
         if agent == "PAPER_QA":
             return LLMResult(content=_mock_paper_qa(messages, user))
         if agent == "MERGE":
             return LLMResult(content=_mock_merge(user))
-        if agent == "RESEARCH_DECOMPOSE":
-            return LLMResult(content=json.dumps({"subquestions": [f"sub: {user[:60]} A", f"sub: {user[:60]} B"]}, ensure_ascii=False))
-        if agent == "RESEARCH_SKIM":
-            return LLMResult(content=json.dumps({"selected": _mock_skim(user)}, ensure_ascii=False))
-        if agent == "RESEARCH_SYNTH":
-            return LLMResult(content=_mock_research_report(user))
         if agent == "LINT":
             return LLMResult(content=json.dumps({"findings": []}, ensure_ascii=False))
         if agent == "CONTRADICTION":
@@ -308,6 +306,11 @@ def _mock_tldr(user: str) -> str:
     return f"（mock TL;DR）{text}"
 
 
+def _mock_profile_keywords(user: str) -> list[str]:
+    text = " ".join(" ".join(x) for x in re.findall(r"TITLE:\s*(.+)|ABSTRACT:\s*(.+)", user))
+    return [w for w in re.findall(r"[a-zA-Z]{4,}|[\u4e00-\u9fff]{2,4}", text.lower())[:12]]
+
+
 def _mock_why_you(user: str) -> str:
     m = re.search(r"NOTES:\s*(.+?)(?:\n|$)", user)
     notes = (m.group(1) if m else "库内笔记").split(",")[:3]
@@ -335,29 +338,6 @@ def _mock_merge(user: str) -> str:
     if o == t:
         return o
     return f"{o}\n\n---\n\n{t}"
-
-
-def _mock_skim(user: str) -> list[str]:
-    ids = re.findall(r"ID=(\S+?)\|", user)
-    return ids[:2]
-
-
-def _mock_research_report(user: str) -> str:
-    topic = re.search(r"TOPIC:\s*(.+?)(?:\n|$)", user)
-    t = topic.group(1).strip() if topic else user[:60]
-    return f"""<!-- auto:begin:overview -->
-关于「{t}」的研究综述（mock 报告）：现有工作可分为两条主线。
-<!-- auto:end:overview -->
-
-## 子问题 A
-（mock）证据见引用片段。
-
-## 子问题 B
-（mock）证据见引用片段。
-
-## 结论
-（mock）综合来看，该方向仍有开放问题。
-"""
 
 
 _cached: dict[str, LLM] = {}

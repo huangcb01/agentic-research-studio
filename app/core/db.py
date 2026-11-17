@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS recommendations (
     score REAL DEFAULT 0,
     reasons TEXT DEFAULT '{}',
     note_id TEXT DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'pushed',  -- pushed|read|noted|ignored|blacklisted
+    status TEXT NOT NULL DEFAULT 'new',     -- new|pushed|read|noted|ignored|blacklisted
     feedback TEXT DEFAULT '',
     ts TEXT NOT NULL
 );
@@ -281,15 +281,6 @@ CREATE TABLE IF NOT EXISTS compilations (
     ts TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS research_runs (
-    id TEXT PRIMARY KEY,
-    question TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'running',  -- running | done | failed
-    note_id TEXT DEFAULT '',
-    log TEXT DEFAULT '',
-    created_at TEXT NOT NULL,
-    finished_at TEXT DEFAULT ''
-);
 """,
     ),
     (
@@ -339,6 +330,12 @@ CREATE INDEX IF NOT EXISTS idx_pqa_msgs_session ON paper_qa_messages(session_id)
 """),
     # 笔记层级化：来源原件进笔记目录（附件，原始名/用户指定名），content hash 支撑改名自愈
     (9, "ALTER TABLE source_files ADD COLUMN sha256 TEXT DEFAULT '';"),
+    # 兴趣画像范围变更：记录画像由哪套来源规则生成，规则变化时自动重建
+    (10, "ALTER TABLE interest_profile ADD COLUMN scope_key TEXT DEFAULT '';"),
+    # 旧版本把所有推荐误记成 pushed；恢复为“待处理”，pushed 只表示真实渠道送达
+    (11, "UPDATE recommendations SET status='new' WHERE status='pushed';"),
+    # 论文画像缓存大模型总结
+    (12, "ALTER TABLE interest_profile ADD COLUMN summary TEXT DEFAULT '';"),
 ]
 
 FTS_AVAILABLE = True

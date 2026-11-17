@@ -4,7 +4,7 @@
 - data/raw/<2>/<sha256>         → data/notes/<home 笔记>/<原始文件名>
                                   或 data/notes/_unfiled/<source_id>/<原始文件名>
 - data/notes/<id>/note.md       → data/notes/<标题>/<标题>.md       （v10，frontmatter 补 id）
-- 笔记正文 `[[@src:SID#SEQ]]`   → 剥离（v11，笔记不再插入来源片段锚点）
+- 笔记正文出处锚点保留，由生成器验证并由 Paseo 展示为可点击引用
 同步更新 notes.md_path 与 source_files.raw_path/sha256。
 
 以磁盘为权威（frontmatter id 判定笔记文件与目录归属）：DB 的 md_path 可能因
@@ -77,10 +77,7 @@ def _migrate_raw_files() -> int:
             db.x("UPDATE source_files SET sha256=? WHERE id=?", (chash, f["id"]))
             continue
         home = _home_note_of(f["source_id"])
-        if home:
-            target_dir = paths.notes_dir() / home
-        else:
-            target_dir = paths.unfiled_dir(f["source_id"])
+        target_dir = paths.notes_dir() / home if home else paths.unfiled_dir(f["source_id"])
         target_dir.mkdir(parents=True, exist_ok=True)
         filename = f["filename"] or chash
         target = target_dir / filename
@@ -229,23 +226,8 @@ def _consolidate_stale_dirs(stale_dirs: dict[str, Path]) -> int:
 
 
 def _strip_note_anchors() -> int:
-    """v11：笔记不再插入来源片段锚点 → 剥离历史笔记正文里已存在的 `[[@src:...]]`。
-
-    幂等：干净的库零操作。对端机器升级后重启自愈（同步来的旧版再生成内容也会被清）。
-    走 persist_note 全路径（重解析段落/锚点表 + 版本记录 + git commit）。
-    """
-    from app.core import db
-
-    from app.notes import anchors, service
-
-    n = 0
-    for r in db.q("SELECT id FROM notes"):
-        md = service.read_note(r["id"])
-        if not md or not anchors.ANCHOR_RE.search(md):
-            continue
-        service.persist_note(r["id"], anchors.strip(md), "agent:anchor-strip")
-        n += 1
-    return n
+    """旧迁移名保留作兼容，但不再删除用户或 AI 的出处锚点。"""
+    return 0
 
 
 def migrate_layout() -> dict:
@@ -257,7 +239,8 @@ def migrate_layout() -> dict:
     out["notes"] = _migrate_flat_notes()
     out["files"] = _migrate_raw_files()
     out["title_dirs"] = _migrate_title_dirs()
-    out["anchor_strip"] = _strip_note_anchors()
+    # 保留返回键兼容旧巡检；新版本绝不在启动时修改笔记引用。
+    out["anchor_strip"] = 0
     if any(out.values()):
         log.info("layout migration done: %s", out)
     return out

@@ -1,4 +1,4 @@
-"""arXiv 抓取：export API（Atom）。parse_atom 为纯函数，便于离线测试。"""
+"""arXiv 抓取：export API（Atom），按最近回看窗口取候选池。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import re
 import threading
 import time
 import xml.etree.ElementTree as ET
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
 
@@ -135,24 +135,26 @@ def parse_atom(xml_text: str) -> list[dict]:
 
 
 def fetch(categories: list[str], limit: int = 40) -> list[dict]:
-    q = " OR ".join(f"cat:{c}" for c in categories)
-    url = (
-        "https://export.arxiv.org/api/query?"
-        f"search_query={quote(q)}&sortBy=submittedDate&sortOrder=descending&max_results={limit}"
-    )
-    r = _request(url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=60)
-    return parse_atom(r.text)
+    category_q = " OR ".join(f"cat:{c}" for c in categories)
+    days = max(1, int(settings.radar_lookback_days))
+    today = datetime.now(UTC).date()
+    start = (today - timedelta(days=days - 1)).strftime("%Y%m%d0000")
+    end = today.strftime("%Y%m%d2359")
+    headers = {"User-Agent": settings.arxiv_user_agent}
 
+    def request(search_query: str) -> list[dict]:
+        url = (
+            "https://export.arxiv.org/api/query?"
+            f"search_query={quote(search_query)}&sortBy=submittedDate&sortOrder=descending&max_results={limit}"
+        )
+        return parse_atom(_request(url, headers=headers, timeout=60).text)
 
-def search(query: str, limit: int = 10) -> list[dict]:
-    """按关键词检索 arXiv（Deep Research 的检索腿）。"""
-    q = f'all:"{query}"'
-    url = (
-        "https://export.arxiv.org/api/query?"
-        f"search_query={quote(q)}&sortBy=relevance&max_results={limit}"
-    )
-    r = _request(url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=60)
-    return parse_atom(r.text)
+    window_q = f"({category_q}) AND submittedDate:[{start} TO {end}]" if category_q else f"submittedDate:[{start} TO {end}]"
+    rows = request(window_q)
+    if rows or not category_q:
+        return rows
+    # 周末、节假日或 arXiv 数据延迟时窗口可能为空；回退到最新候选，避免整页无内容。
+    return request(category_q)
 
 
 def version_info(arxiv_id: str) -> dict:

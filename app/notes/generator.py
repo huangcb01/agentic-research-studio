@@ -40,8 +40,8 @@ def _full_note_bodies(title: str, source_ids: list[str]) -> dict[str, str]:
         # thinking 模型需预留思考预算：8192 会被 reasoning 耗尽导致正文为 0（A1 验收实证）
         max_tokens=16384,
     )
-    # 笔记不再插入来源片段锚点：提示词已禁止，落盘前再兜底剥离一次（模型不听话也不入库）
-    return sections.auto_bodies(anchors.strip(res.content or ""))
+    # 锚点是笔记可核验性的载体：只保留能命中当前来源片段的模型输出。
+    return sections.auto_bodies(anchors.sanitize(res.content or "", source_ids))
 
 
 def generate_note_md(title: str, source_ids: list[str], existing_md: str | None = None) -> str:
@@ -69,4 +69,4 @@ def regenerate_section_md(md: str, key: str, source_ids: list[str]) -> str:
         temperature=0.3,
         max_tokens=16384,
     )
-    return sections.replace_auto(md, key, anchors.strip(res.content or ""))
+    return sections.replace_auto(md, key, anchors.sanitize(res.content or "", source_ids))

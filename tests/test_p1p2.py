@@ -143,44 +143,6 @@ def test_compile_category_and_api(client):
     assert comp.get(cid)["rev"] == 3
 
 
-# ---------------- Deep Research ----------------
-
-def test_research_end_to_end_offline(monkeypatch):
-    from app.agents import research
-    from app.discovery.sources import arxiv
-
-    _ingest("# 已有材料\n\n本地库里关于 attention 的内容。\n".encode())
-    monkeypatch.setattr(
-        arxiv, "search",
-        lambda q, limit=10: [
-            {"external_id": "2501.99999", "title": "Mock Paper A", "authors": "X", "abstract": "a",
-             "url": "u1", "pdf_url": "", "published": "2025-01-01", "venue": "arXiv", "category": "cs.CL"},
-            {"external_id": "2501.99998", "title": "Mock Paper B", "authors": "Y", "abstract": "b",
-             "url": "u2", "pdf_url": "", "published": "2025-01-01", "venue": "arXiv", "category": "cs.CL"},
-        ],
-    )
-    run_id = research.start("attention 机制的脉络")
-    out = research.run_research(run_id)
-    assert out["subquestions"]
-    note = db.one("SELECT * FROM notes WHERE id=?", (out["note_id"],))
-    assert note and note["type"] == "research"
-    row = db.one("SELECT * FROM research_runs WHERE id=?", (run_id,))
-    assert row["status"] == "done" and row["note_id"] == out["note_id"]
-
-
-def test_research_api(client, monkeypatch):
-    from app.discovery.sources import arxiv
-
-    monkeypatch.setattr(arxiv, "search", lambda q, limit=10: [])
-    r = client.post("/api/research", json={"question": "测试研究问题"}).json()
-    assert r["run_id"] and r["job_id"]
-    row = _wait_done(lambda: db.one("SELECT * FROM research_runs WHERE id=?", (r["run_id"],)))
-    assert row["status"] == "done"
-    g = client.get(f"/api/research/{r['run_id']}").json()
-    assert g["note_id"]
-    assert any(x["question"] == "测试研究问题" for x in client.get("/api/research").json()["runs"])
-
-
 # ---------------- MCP ----------------
 
 def test_mcp_jsonrpc():

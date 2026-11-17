@@ -1,6 +1,6 @@
 """公网地址校验（SSRF 护栏）：拒绝非 http(s)、不可解析、以及任何非公网（is_global=False）地址。
 
-所有"按外部 URL 下载内容"的入口（sources/url、research pdf_url 等）统一走这里，
+所有"按外部 URL 下载内容"的入口统一走这里，
 校验规则只在一处实现，避免各端点各写一份而漏掉某类地址。
 is_global 一把覆盖 private/loopback/link-local/reserved/unspecified/CGNAT 100.64.0.0/10 等特留段；
 组播在部分 Python 版本上 is_global=True，需额外判 is_multicast；

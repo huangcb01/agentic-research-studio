@@ -21,7 +21,7 @@ from app.core import db, paths
 
 def _service_health() -> dict:
     """探活 uvicorn 服务（若运行中）。失败/未运行返回 {"up": false}。"""
-    port = int(__import__("os").environ.get("KB_PORT") or 8000)
+    port = int(__import__("os").environ.get("KB_PORT") or settings.port)
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=1.5) as r:
             return {"up": True, "port": port, "health": json.loads(r.read().decode())}

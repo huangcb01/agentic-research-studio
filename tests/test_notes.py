@@ -54,8 +54,8 @@ def test_anchor_markers_preserved_and_parsed():
     assert "[[@src" not in anchors.strip(md)
 
 
-def test_generator_strips_anchors_if_model_still_emits(monkeypatch):
-    """提示词已禁止锚点；生成器落盘前再兜底剥离（模型不听话也不入库）。"""
+def test_generator_drops_invalid_anchors_if_model_still_emits(monkeypatch):
+    """生成器只保留能命中当前来源片段的锚点。"""
     from app.core import llm as llm_mod
 
     class _BadLLM:
@@ -71,3 +71,19 @@ def test_generator_strips_anchors_if_model_still_emits(monkeypatch):
     md = generator.generate_note_md("T", ["s1"])
     assert "[[@src:" not in md
     assert sections.auto_bodies(md)["overview"].strip() == "概括"
+
+
+def test_generator_keeps_valid_anchors(monkeypatch):
+    from app.core import db
+    from app.core import llm as llm_mod
+
+    db.x("INSERT INTO sources(id,type,title,status,created_at) VALUES ('s1','paper','T','ready','2026-10-02')")
+    db.x("INSERT INTO segments(id,source_id,seq,kind,locator,text,hash) VALUES ('s1-3','s1',3,'para','{}','证据','h')")
+
+    class _CitingLLM:
+        def chat(self, messages, **kw):
+            return llm_mod.LLMResult(content="<!-- auto:begin:overview -->\n结论 `[[@src:s1#3]]`\n<!-- auto:end:overview -->")
+
+    monkeypatch.setattr(llm_mod, "get_strong", lambda: _CitingLLM())
+    md = generator.generate_note_md("T", ["s1"])
+    assert "[[@src:s1#3]]" in md

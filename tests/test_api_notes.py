@@ -6,7 +6,7 @@ from __future__ import annotations
 def _ingest(client) -> str:
     from app.ingest import pipeline
 
-    data = "# 层级测试 note.md\n\n正文内容。\n".encode("utf-8")
+    data = "# 层级测试 note.md\n\n正文内容。\n".encode()
     prepared = pipeline.prepare(data, "hierarchy-doc.md")
     out = pipeline.run_ingest(prepared["source_id"], prepared["parsed"])
     return out["note_id"]

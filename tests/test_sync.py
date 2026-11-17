@@ -51,7 +51,6 @@ def test_conflict_resolution_preserves_user_and_removes_conflict():
 
 
 def test_startup_sync_resolves_before_absorbing_uncommitted_ours():
-    from app.core import paths
     from app.sync import rebuild as sync_rebuild
 
     note_id = service.create_note("合并顺序", [])
@@ -164,8 +163,6 @@ def test_persist_note_auto_commits_to_git():
 
 def test_startup_sync_refreshes_existing_peer_note_cache():
     """对端修改既有笔记后，启动同步应刷新 metadata、section 和向量缓存。"""
-    from app.core import paths
-
     note_id = service.create_note("旧标题", ["src_a"])
     service.persist_note(note_id, "---\ntitle: 旧标题\nsource_ids: [src_a]\n---\n旧内容\n", "user")
     old_section_id = db.one("SELECT id FROM note_sections WHERE note_id=?", (note_id,))["id"]

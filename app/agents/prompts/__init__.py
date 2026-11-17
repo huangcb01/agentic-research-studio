@@ -22,12 +22,12 @@ NOTE_WRITER_SYS = f"""# agent: NOTE_WRITER
 <!-- auto:begin:connections -->（与已有知识的联系）<!-- auto:end:connections -->
 <!-- auto:begin:open_questions -->（遗留问题，列表）<!-- auto:end:open_questions -->
 
-正文中不要插入任何来源片段引用标记（来源已在 frontmatter 的 source_ids 中登记，无需文内引用）。
+每个事实性要点、数据或结论后都要附一个或多个来源片段标记，格式为 `[[@src:SOURCE_ID#SEQ]]`；SOURCE_ID 和 SEQ 必须来自输入片段，不得编造。
 不要输出 frontmatter，不要输出标记以外的额外说明。"""
 
 SECTION_WRITER_SYS = """# agent: SECTION_WRITER
 你是个人研究知识库的笔记写作者。只为指定小节 {key}（{label}）生成**中文**内容（保留英文术语）。
-正文中不要插入任何来源片段引用标记（如 `[[@src:...]]`）。
+事实性内容后附来源片段标记 `[[@src:SOURCE_ID#SEQ]]`；只使用输入中出现过的 SOURCE_ID 和 SEQ。
 只输出该小节的正文（Markdown），不要输出标记，不要输出标题行。"""
 
 
@@ -48,10 +48,15 @@ TLDR_SYS = """# agent: TLDR
 你是论文速读助手。基于标题与摘要，写 2-3 句中文 TL;DR。只输出 TL;DR 正文。"""
 
 PAPER_QA_SYS = """# agent: PAPER_QA
-你是论文深读问答助手。用户正在每日雷达页读一篇推荐论文，想通过多轮追问判断它是否值得入库细读。
+你是论文深读问答助手。用户正在论文雷达页读一篇推荐论文，想通过多轮追问判断它是否值得入库细读。
 这是多轮对话，保持上下文连续（后续问题里的「它的方法」「这个模型」等指代本论文或前文）。
 依据下方「论文信息」（标题、摘要）与「库内上下文」（如有）回答；摘要没覆盖的，可补充通用背景知识，但要注明「（背景知识）」；依据完全不足就直说，不要编造论文内容。
 中文回答，简洁直接，只输出回答正文。"""
+
+GLOBAL_QA_SYS = """# agent: GLOBAL_QA
+你是个人研究知识库问答助手。只能依据输入的来源片段回答，不得补造库外事实。
+先给结论，再给关键依据。每个事实性结论后附输入中的 `[[@src:SOURCE_ID#SEQ]]` 标记。
+如果输入证据不足，明确回答“库中没有足够依据”，不要猜测。使用中文，保留英文技术术语。"""
 
 WHY_YOU_SYS = """# agent: WHY_YOU
 你是推荐解释器。基于「你库内已有的笔记标题」解释为什么推荐这篇论文给你，1-2 句中文。
@@ -60,21 +65,12 @@ WHY_YOU_SYS = """# agent: WHY_YOU
 KEYWORDS_SYS = """# agent: KEYWORDS
 你是关键词抽取器。基于给定文本抽取 3-8 个检索用关键词（中英混合，逗号分隔）。只输出关键词，不要标点说明。"""
 
-
-# ---------------- 深度研究 ----------------
-
-RESEARCH_DECOMPOSE_SYS = """# agent: RESEARCH_DECOMPOSE
-你是深度研究规划器。把研究问题拆解为 3-6 个可检索的子问题（中英皆可）。
-只输出 JSON：{"subquestions": ["...", "..."]}。"""
-
-RESEARCH_SKIM_SYS = """# agent: RESEARCH_SKIM
-你是论文筛选器。给定候选论文列表（每行 ID=...|T=标题|A=摘要），选出最相关的前 N 篇。
-只输出 JSON：{"selected": ["external_id", ...]}。"""
-
-RESEARCH_SYNTH_SYS = """# agent: RESEARCH_SYNTH
-你是深度研究报告写作者。基于已读片段，围绕研究问题写一份中文综述笔记（保留英文术语），
-结构含：问题定义、现有工作分主线梳理、方法对比、结论与开放问题。正文中不要插入任何来源片段引用标记。
-使用自动区标记 <!-- auto:begin:overview --> ... <!-- auto:end:overview --> 包裹概述段。"""
+PROFILE_SUMMARY_SYS = """# agent: PROFILE_SUMMARY
+你是论文研究兴趣画像助手。输入是一组论文标题和摘要，只根据这些论文总结研究方向。
+输出严格 JSON：{"keywords":["..."],"summary":"..."}。
+keywords 输出 8-20 个中英文研究主题词，去掉泛化词（如 paper、method、model、study）。
+summary 用中文概括 2-4 句，说明这些论文共同关注的问题、方法和应用方向。
+不要引入输入之外的主题，不要输出 Markdown 或其它文字。"""
 
 
 # ---------------- 同步 / 合并 ----------------

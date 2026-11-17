@@ -8,11 +8,8 @@ from __future__ import annotations
 
 import inspect
 import json
-import threading
-import time
 from pathlib import Path
 
-import httpx
 import pytest
 
 import app.config as cfg
@@ -210,7 +207,7 @@ def test_category_move_without_from_cat_leaves_no_duplicate(client):
 
     prepared = pipeline.prepare(b"# dup test\n\nbody.\n", "dup.md")
     out = pipeline.run_ingest(prepared["source_id"], prepared["parsed"])
-    sid, nid = out["source_id"], out["note_id"]
+    _sid, nid = out["source_id"], out["note_id"]
     old = client.post("/api/categories", json={"name": "旧分类"}).json()["id"]
     new = client.post("/api/categories", json={"name": "新分类"}).json()["id"]
     # 入库时笔记可能已带自动分类行；用户移动时只给 to_cat（API 允许省 from_cat）
@@ -355,23 +352,6 @@ def test_put_settings_strict(client):
     assert r.status_code == 200, r.text
 
 
-# ---------------- P2-19 auth token TTL ----------------
-
-
-def test_auth_token_ttl(monkeypatch):
-    import time as _t
-
-    from app.core import auth
-
-    monkeypatch.setattr(cfg.settings, "auth_password", "pw123")
-    monkeypatch.setattr(cfg.settings, "auth_enabled", True)
-    tok = auth.issue_token("pw123")
-    assert auth.is_valid_token(tok)
-    monkeypatch.setattr(auth, "_bucket_now", lambda: _t.time() // auth._BUCKET_SECS + 2)
-    assert not auth.is_valid_token(tok), "token 超过 TTL 后应失效"
-    assert auth.is_valid_token(auth.issue_token("pw123"))
-
-
 # ---------------- P2 tasks：重启清扫 + 研究长任务池 ----------------
 
 
@@ -386,23 +366,6 @@ def test_tasks_sweep_stale_jobs():
     assert n >= 1
     row = db.one("SELECT * FROM jobs WHERE id='j_stale'")
     assert row["status"] == "failed" and "restart" in (row["log"] or "").lower()
-
-
-def test_research_runs_on_long_pool():
-    from app.core import tasks
-
-    got = {}
-
-    def fn(job_id=""):
-        got["t"] = threading.current_thread().name
-
-    jid = tasks.submit("research", fn)
-    for _ in range(200):
-        if tasks.get_job(jid)["status"] in ("done", "failed"):
-            break
-        time.sleep(0.05)
-    assert tasks.get_job(jid)["status"] == "done"
-    assert got["t"].startswith("kblong"), f"research 应在独立长任务池运行，实际线程 {got['t']}"
 
 
 # ---------------- P4-3 rebuild 从 sidecar 重建 sources ----------------
@@ -426,15 +389,16 @@ def test_rebuild_restores_sources_from_sidecar():
     assert res.get("sources_restored", 0) >= 1
 
 
-# ---------------- P1-6 compose 默认开启认证 ----------------
+# ---------------- Paseo-only compose 只绑定本机 ----------------
 
 
-def test_compose_defaults_auth_on():
-    import re
-
+def test_compose_defaults_local_only():
     txt = (Path(__file__).parent.parent / "docker-compose.yml").read_text(encoding="utf-8")
-    m = re.search(r"KB_AUTH_ENABLED:\s*\"\$\{KB_AUTH_ENABLED:-(\w+)\}", txt)
-    assert m and m.group(1) == "true", "compose 绑定 0.0.0.0，认证默认必须为 true"
+    assert '"127.0.0.1:${KB_PORT:-8000}:8000"' in txt, "compose 端口应只绑定本机"
+
+
+def test_personal_mode_has_no_login_endpoint(client):
+    assert client.post("/api/admin/login", json={"password": "anything"}).status_code == 404
 
 
 # ---------------- P3 杂项 ----------------

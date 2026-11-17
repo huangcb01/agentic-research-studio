@@ -46,16 +46,17 @@ class Settings(BaseSettings):
     # 只有主节点跑每日雷达等定时任务（双机一主一从）
     is_primary: bool = True
     bind_host: str = "127.0.0.1"
-    # 绑定非 127.0.0.1 时必须开启认证（应用会拒绝裸奔启动）
-    auth_enabled: bool = False
-    auth_password: str = ""
+    # Paseo、CLI 与服务统一使用这个端口；个人部署只建议绑定回环地址。
+    port: int = 8000
     # 同步数据目录（外部 Syncthing 同步这个目录，含 notes/ 与 .git）
     sync_notes_dir: str = "notes"
 
     # --- 每日雷达 / 调度 ---
-    arxiv_categories: list[str] = ["cs.CL", "cs.LG", "cs.AI", "cs.IR"]
+    arxiv_categories: list[str] = ["cs.CL", "cs.LG", "cs.AI"]
     digest_size: int = 8
-    arxiv_daily_limit: int = 40
+    # 雷达候选池上限：不是最终推荐条数；最终条数由 digest_size 控制。
+    arxiv_daily_limit: int = 200
+    radar_lookback_days: int = 2
     # arXiv 请求：可选显式 HTTP 代理（WSL 下例如 http://127.0.0.1:7897）。
     # 为空时不设置显式代理；httpx 仍会按标准环境变量处理系统代理。
     arxiv_proxy: str = ""
@@ -72,10 +73,6 @@ class Settings(BaseSettings):
     lint_cron: str = "0 4 * * *"
     version_check_cron: str = "30 6 * * *"
     s2_api_key: str = ""
-
-    # --- 深度研究 ---
-    research_max_rounds: int = 4
-    research_subq: int = 5
 
     # --- PPT 图理解（VLM，OpenAI 兼容，可选）---
     vision_base_url: str = ""

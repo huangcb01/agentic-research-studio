@@ -85,7 +85,7 @@ def check_all(job_id: str = "") -> dict:
             paper_id = _ensure_paper(s, info)
             db.x(
                 "INSERT INTO recommendations(id, run_id, paper_id, score, reasons, note_id, status, feedback, ts) "
-                "VALUES (?,?,?,?,?, '', 'pushed', ?, ?)",
+                "VALUES (?,?,?,?,?, '', 'new', ?, ?)",
                 (
                     util.new_id("rec_"), "version-check", paper_id, 100 + latest,
                     util.dumps({"tldr": f"版本更新 v{old or '?'} → v{latest}", "why_you": diff, "version": latest}),

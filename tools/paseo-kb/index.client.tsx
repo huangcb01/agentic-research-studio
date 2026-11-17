@@ -16,7 +16,7 @@ export default function contribute(client: PluginClientContext) {
     Component: KbNotePanel,
   });
   // 知识库统一面板：右侧边栏（Explorer）与「新建标签页」两个位置都可选，
-  // 方便随时调整布局；内部切换 8 个 section。
+  // 方便随时调整布局；内部切换 9 个 section。
   const panel = client.addWorkspacePanel({
     id: "kb-panel",
     title: "知识库",
@@ -34,9 +34,28 @@ export default function contribute(client: PluginClientContext) {
   });
   // 附件源：composer 里可搜索并附加 KB 笔记 / 来源文本快照
   const attach = client.addAttachmentSource(kbAttach);
+  const researchCommand = client.addSlashCommand({
+    name: "research",
+    description: "发起知识库深度研究",
+    argumentHint: "<研究问题>",
+    context: "agent",
+    async onSubmit({ args, agent, paseo, openPanel }) {
+      const question = args.trim();
+      if (!question) throw new Error("用法：/research <研究问题>");
+      await paseo.agents.ref(agent.id).send(
+        [
+          "请读取并使用当前工作区的 .agents/skills/ai-paper-research/SKILL.md 完成下面的 AI 论文研究问题。",
+          "研究过程中使用知识库 MCP 工具；不要调用已经移除的自研研究后端。",
+          `研究问题：${question}`,
+        ].join("\n"),
+      );
+      openPanel("kb-panel", { location: "explorer" });
+    },
+  });
   return () => {
     notePanel();
     panel();
     attach();
+    researchCommand();
   };
 }

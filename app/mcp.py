@@ -7,10 +7,10 @@
 工具分三组：
 - 只读（恒开放）：kb_search / kb_list_sources / kb_read_note / kb_read_segment /
                   kb_get_bibtex / kb_list_categories / kb_latest_digest / kb_paper_ask
-- 写 / 任务（门控）：需要 ① .env 设 KB_MCP_WRITABLE=1，② 客户端（如 Paseo 插件）在
-  进程 env 注入与本配置一致的 KB_MCP_TOKEN。缺任一项时 tools/list 不暴露、tools/call 拒绝。
+- 写 / 任务（门控）：需要 .env 设 KB_MCP_WRITABLE=1；KB_MCP_TOKEN 仅在外部
+  agent 需要进程间保护时可选配置。个人本机 Paseo 使用不需要登录或 token。
 
-写操作全部走与 Web UI 相同的 service/pipeline 通道（persist_note 等），因此
+写操作全部走与 Paseo/API 相同的 service/pipeline 通道（persist_note 等），因此
 auto/用户区分离、版本历史、git 自动提交、向量重算对用户不可见地保持一致。
 任务类工具拉起 detached worker 子进程（app/workers/），状态落 jobs 表，kb_job_status 查询。
 """
@@ -29,14 +29,18 @@ def _text(payload) -> dict:
 
 
 def _writable() -> bool:
-    """写/任务工具门控：.env 显式开启 + 调用方进程 env 持有与配置一致的密钥。"""
+    """写/任务工具门控：个人本机模式只需显式开启。
+
+    KB_MCP_TOKEN 仍可作为外部 agent 的可选进程间门控；未配置 token 时，
+    Paseo 本地工作区可直接使用写工具，不出现用户登录流程。
+    """
     from app.config import settings
 
-    return (
-        settings.mcp_writable
-        and bool(settings.mcp_token)
-        and os.environ.get("KB_MCP_TOKEN", "") == settings.mcp_token
-    )
+    if not settings.mcp_writable:
+        return False
+    if not settings.mcp_token:
+        return True
+    return os.environ.get("KB_MCP_TOKEN", "") == settings.mcp_token
 
 
 # ---------------- 只读工具 ----------------
@@ -120,17 +124,22 @@ def _tool_create_note(args: dict):
     title = (args.get("title") or "").strip()
     if not title:
         return _text({"error": "title required"})
+    note_type = (args.get("note_type") or "note").strip()
+    if note_type not in {"note", "report", "research"}:
+        return _text({"error": "note_type 必须是 note、report 或 research"})
     sids = [s for s in (args.get("source_ids") or []) if db.one("SELECT id FROM sources WHERE id=?", (s,))]
     if args.get("source_ids") and not sids:
         return _text({"error": "no valid source_ids"})
-    note_id = service.create_note(title, sids)
+    note_id = service.create_note(title, sids, note_type=note_type)
     content = (args.get("content") or "").strip()
     if content:
         # 自由内容笔记（手写形态：frontmatter + 正文，无 auto 区）
         meta = sections.new_note_meta(title, sids, util.utcnow())
+        meta["type"] = note_type
         md = sections.dump_frontmatter(meta) + "\n" + content + "\n"
     else:
         md = sections.build_note_md(title, sids, util.utcnow(), auto={k: "" for k, _ in sections.CANONICAL_AUTO})
+        md = sections.set_frontmatter(md, type=note_type)
     service.persist_note(note_id, md, "agent")
     db.record_event("agent:mcp", "note-created", note_id, {"title": title, "source_ids": sids, "has_content": bool(content)})
     return _text({"note_id": note_id, "title": title, "path": service.note_rel(note_id)})
@@ -426,11 +435,14 @@ _READ_TOOLS = [
 ]
 
 _WRITE_TOOLS = [
-    {"name": "kb_create_note", "description": "新建知识笔记。content 为空则建标准骨架（7 个 auto 区）；给了 content 则作为手写正文。",
+    {"name": "kb_create_note",
+     "description": "新建知识笔记。content 为空则建标准骨架（7 个 auto 区）；"
+                    "给了 content 则作为手写正文。note_type 可选 note/report/research。",
      "inputSchema": {"type": "object", "properties": {
          "title": {"type": "string"},
          "source_ids": {"type": "array", "items": {"type": "string"}, "description": "关联来源 id（可选）"},
-         "content": {"type": "string", "description": "手写正文（可选）"}}, "required": ["title"]}},
+         "content": {"type": "string", "description": "手写正文（可选）"},
+         "note_type": {"type": "string", "enum": ["note", "report", "research"], "description": "笔记类型（默认 note）"}}, "required": ["title"]}},
     {"name": "kb_write_note", "description": "整篇重写笔记 Markdown（必须含 frontmatter，先 kb_read_note 取当前全文再改）。版本历史自动保留。",
      "inputSchema": {"type": "object", "properties": {
          "note_id": {"type": "string"}, "markdown": {"type": "string"}}, "required": ["note_id", "markdown"]}},
@@ -507,7 +519,7 @@ def _handle(method: str, params: dict | None, msg_id) -> dict | None:
         if name in _WRITE_HANDLERS and not _writable():
             return {"jsonrpc": "2.0", "id": msg_id,
                     "result": {"content": [{"type": "text", "text":
-                        "写/任务工具未启用：需要 .env 设 KB_MCP_WRITABLE=1，且客户端注入与之一致的 KB_MCP_TOKEN 环境变量"}],
+                        "写/任务工具未启用：请在 .env 设置 KB_MCP_WRITABLE=1"}],
                                "isError": True}}
         fn = _WRITE_HANDLERS.get(name) or _READ_HANDLERS.get(name)
         if not fn:

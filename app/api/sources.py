@@ -213,6 +213,14 @@ def get_segments(source_id: str, limit: int = 500, offset: int = 0):
     return {"segments": db.q("SELECT * FROM segments WHERE source_id=? ORDER BY seq LIMIT ? OFFSET ?", (source_id, limit, offset))}
 
 
+@router.get("/{source_id}/segments/{seq}")
+def get_segment(source_id: str, seq: int):
+    row = db.one("SELECT * FROM segments WHERE source_id=? AND seq=?", (source_id, seq))
+    if not row:
+        raise HTTPException(404, "segment not found")
+    return row
+
+
 @router.put("/{source_id}/segments/{seq}")
 def edit_segment(source_id: str, seq: int, body: dict):
     """逐段纠错：修改解析出的片段文本并重嵌入向量。"""

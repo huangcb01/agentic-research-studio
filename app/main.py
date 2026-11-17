@@ -6,21 +6,17 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
-from starlette.middleware.base import BaseHTTPMiddleware
 
 from app import __version__
 from app.config import settings
-from app.core import auth, db
+from app.core import db
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 启动护栏：非环回绑定必须启用认证
-    if settings.bind_host not in {"127.0.0.1", "::1", "localhost"} and not settings.auth_enabled:
-        raise RuntimeError("绑定非环回地址必须启用认证：设置 KB_AUTH_ENABLED=true 与 KB_AUTH_PASSWORD")
+    # Paseo-only 个人模式：后台只供本机面板使用，不提供登录流程。
     from app.api import admin
 
     admin.load_overrides()
@@ -49,27 +45,8 @@ async def lifespan(app: FastAPI):
     db.close_conn()
 
 
-class AuthMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request, call_next):
-        if (
-            settings.auth_enabled
-            and request.url.path.startswith("/api")
-            and request.url.path != "/api/admin/login"
-        ):
-            token = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
-            if not token and request.url.path.endswith("/file"):
-                # 子资源（PDF 内联查看/下载）无法携带 Authorization 头，仅 file 端点允许
-                # ?token= 查询参数兜底；其余 /api 端点只认 header，避免 token 泄漏到
-                # 访问日志 / 浏览器历史 / Referer
-                token = request.query_params.get("token", "")
-            if not auth.is_valid_token(token):
-                return JSONResponse({"detail": "unauthorized"}, status_code=401)
-        return await call_next(request)
-
-
 def create_app() -> FastAPI:
     app = FastAPI(title="Agentic Knowledge Base", version=__version__, lifespan=lifespan)
-    app.add_middleware(AuthMiddleware)
 
     @app.get("/healthz")
     async def healthz() -> dict:
@@ -84,7 +61,7 @@ def create_app() -> FastAPI:
             "is_primary": settings.is_primary,
         }
 
-    from app.api import admin, categories, digest, export, jobs, lint, notes, research, sources
+    from app.api import admin, categories, digest, export, jobs, lint, notes, qa, search, sources
     from app.api import compile as compile_api
 
     app.include_router(sources.router, prefix="/api/sources", tags=["sources"])
@@ -95,7 +72,8 @@ def create_app() -> FastAPI:
     app.include_router(jobs.router, prefix="/api/jobs", tags=["jobs"])
     app.include_router(admin.router, prefix="/api/admin", tags=["admin"])
     app.include_router(lint.router, prefix="/api/lint", tags=["lint"])
-    app.include_router(research.router, prefix="/api/research", tags=["research"])
+    app.include_router(search.router, prefix="/api/search", tags=["search"])
+    app.include_router(qa.router, prefix="/api/qa", tags=["qa"])
     app.include_router(compile_api.router, prefix="/api/compile", tags=["compile"])
     return app
 

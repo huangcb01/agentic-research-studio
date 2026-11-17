@@ -65,6 +65,10 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
       api(`/api/sources?limit=200${searchQ ? `&q=${encodeURIComponent(searchQ)}` : ""}`) as Promise<{ sources: SrcRow[] }>,
     enabled: !!repo,
     staleTime: 30_000,
+    refetchInterval: (query) => {
+      const rows = (query.state.data as { sources?: SrcRow[] } | undefined)?.sources ?? [];
+      return rows.some((s) => s.status === "parsing" || s.status === "processing") ? 4_000 : false;
+    },
   });
 
   // ---------------- 详情 ----------------
@@ -80,10 +84,11 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
     enabled: !!repo && !!sel,
     staleTime: 300_000,
   });
+  const [segLimit, setSegLimit] = useState(500);
   const segsQ = useQuery({
-    queryKey: ["kb-source-segs", repo, sel],
+    queryKey: ["kb-source-segs", repo, sel, segLimit],
     queryFn: () =>
-      api(`/api/sources/${encodeURIComponent(sel as string)}/segments?limit=500`) as Promise<{ segments: SegRow[] }>,
+      api(`/api/sources/${encodeURIComponent(sel as string)}/segments?limit=${segLimit}`) as Promise<{ segments: SegRow[] }>,
     enabled: !!repo && !!sel,
     staleTime: 60_000,
   });
@@ -103,6 +108,8 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
   const pad = layout.compact ? 10 : 12;
   const c = theme.colors;
   const sources: SrcRow[] = (listQ.data as { sources?: SrcRow[] } | undefined)?.sources ?? [];
+  const statusLabel = (status?: string) =>
+    ({ ready: "已就绪", parsing: "解析中", processing: "处理中", failed: "失败", draft: "草稿" } as Record<string, string>)[status ?? ""] ?? status ?? "未知";
 
   async function doAdd() {
     const v = addVal.trim();
@@ -111,18 +118,20 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
     try {
       if (addMode === "path") {
         const r = await ingestPathRpc({ repo: repo as string, path: v });
-        toast.show(
-          r.duplicate_of ? `重复：${r.duplicate_of}` : `已入库（${r.status ?? "processing"}）`,
-          { variant: "success" },
-        );
+        if (r.duplicate_of) {
+          setSel(r.duplicate_of);
+          toast.show(`重复来源：已打开 ${r.duplicate_of}`, { variant: "success" });
+        } else toast.show(`已入库（${r.status ?? "processing"}）`, { variant: "success" });
         setAddVal("");
       } else if (addMode === "url") {
-        await api("/api/sources/url", { method: "POST", body: { url: v } });
-        toast.show("URL 已提交入库", { variant: "success" });
+        const r = (await api("/api/sources/url", { method: "POST", body: { url: v } })) as { duplicate_of?: string };
+        if (r.duplicate_of) { setSel(r.duplicate_of); toast.show(`重复来源：已打开 ${r.duplicate_of}`, { variant: "success" }); }
+        else toast.show("URL 已提交入库", { variant: "success" });
         setAddVal("");
       } else {
-        await api("/api/sources/arxiv", { method: "POST", body: { arxiv_id: v } });
-        toast.show("arXiv 已提交入库", { variant: "success" });
+        const r = (await api("/api/sources/arxiv", { method: "POST", body: { arxiv_id: v } })) as { duplicate_of?: string };
+        if (r.duplicate_of) { setSel(r.duplicate_of); toast.show(`重复来源：已打开 ${r.duplicate_of}`, { variant: "success" }); }
+        else toast.show("arXiv 已提交入库", { variant: "success" });
         setAddVal("");
       }
       void listQ.refetch();
@@ -158,7 +167,15 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
     const openFileUrl = async () => {
       try {
         const { base } = await webBaseRpc({ repo: repo as string });
-        await openExternalUrl(`${base}/api/sources/${encodeURIComponent(sel)}/file`);
+        await openExternalUrl(`${base}/api/sources/${encodeURIComponent(sel)}/file?inline=1`);
+      } catch (e) {
+        toast.error((e as Error).message);
+      }
+    };
+    const openSegmentPage = async (page: number) => {
+      try {
+        const { base } = await webBaseRpc({ repo: repo as string });
+        await openExternalUrl(`${base}/api/sources/${encodeURIComponent(sel)}/file?inline=1${page ? `#page=${page}` : ""}`);
       } catch (e) {
         toast.error((e as Error).message);
       }
@@ -180,7 +197,7 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
 
         <View style={card(c)}>
           <Text style={{ color: c.foreground, fontSize: 13 }}>
-            {[s.source_type, s.status, s.n_segments != null ? `${s.n_segments} 段` : null].filter(Boolean).join(" · ")}
+            {[s.source_type, statusLabel(s.status), s.n_segments != null ? `${s.n_segments} 段` : null].filter(Boolean).join(" · ")}
           </Text>
           {!!s.authors && <Text style={muted(c, 12)}>{s.authors}</Text>}
           {!!s.published && <Text style={muted(c, 12)}>{String(s.published).slice(0, 10)}</Text>}
@@ -292,7 +309,8 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
         {segsQ.isError && <Text style={{ color: c.statusDanger, fontSize: 13 }}>{(segsQ.error as Error)?.message}</Text>}
         {segs.map((sg) => {
           const open = !!openSeg[sg.seq];
-          const page = (JSON.parse(sg.locator || "{}") as { page?: number }).page ?? 0;
+          let page = 0;
+          try { page = (JSON.parse(sg.locator || "{}") as { page?: number }).page ?? 0; } catch { page = 0; }
           const editingHere = editing[sg.seq] !== undefined;
           const preview = (sg.text || "").replace(/\s+/g, " ").slice(0, 80);
           return (
@@ -397,6 +415,9 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
                         >
                           <Text style={chipText(c)}>纠错</Text>
                         </Pressable>
+                        <Pressable accessibilityRole="button" onPress={() => void openSegmentPage(page)} style={chipBtn(c)}>
+                          <Text style={chipText(c)}>原文{page ? ` p${page}` : ""}</Text>
+                        </Pressable>
                       </View>
                     </>
                   )}
@@ -405,6 +426,11 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
             </View>
           );
         })}
+        {segs.length >= segLimit && (
+          <Pressable accessibilityRole="button" onPress={() => setSegLimit((n) => n + 500)} style={{ ...chipBtn(c), alignSelf: "center", marginVertical: 6 }}>
+            <Text style={chipText(c)}>加载更多片段</Text>
+          </Pressable>
+        )}
 
         {/* ---------- 高亮列表 ---------- */}
         {hls.length > 0 && (
@@ -507,6 +533,7 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
             setOpenSeg({});
             setEditing({});
             setTrOut({});
+            setSegLimit(500);
           }}
           style={{
             backgroundColor: c.surface1,
@@ -523,7 +550,7 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
           <Text style={muted(c, 12)}>
             {[
               s.source_type,
-              s.status,
+              statusLabel(s.status),
               s.n_segments != null ? `${s.n_segments} 段` : null,
               s.updated_at ? String(s.updated_at).slice(0, 10) : null,
             ]

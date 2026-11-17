@@ -90,20 +90,32 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
             return {"run_id": run_id, "count": 0, "degraded": True,
                     "error": failure_log, "profile_version": prof["version"]}
 
-    scored = score_papers(papers, prof)
+    # 同一论文只进入一次推荐流；重复运行没有新增论文时只记录一次空运行，不重复推送。
+    seen_external = {
+        r["external_id"]
+        for r in db.q(
+            "SELECT DISTINCT p.external_id FROM recommendations r JOIN papers p ON p.id=r.paper_id "
+            "WHERE p.external_id != ''"
+        )
+    }
+    fresh = [p for p in papers if p.get("external_id") and p.get("external_id") not in seen_external]
+    scored = score_papers(fresh, prof)
     top = scored[: settings.digest_size]
     run_id = util.new_id("run_")
     prog(0.5, f"生成 {len(top)} 条摘要")
+    rec_ids: list[str] = []
     for p in top:
         pid = _upsert_paper(p)
         tldr = _llr(TLDR_SYS, f"TITLE: {p.get('title','')}\nABSTRACT: {p.get('abstract','')[:600]}")
         why = _llr(WHY_YOU_SYS, f"TITLE: {p.get('title','')}\nNOTES: {', '.join(prof['keywords'][:8])}")
+        rec_id = util.new_id("rec_")
         db.x(
             "INSERT INTO recommendations(id, run_id, paper_id, score, reasons, note_id, status, feedback, ts) "
-            "VALUES (?,?,?,?,?,?, 'pushed', ?, ?)",
-            (util.new_id("rec_"), run_id, pid, p.get("score", 0),
+            "VALUES (?,?,?,?,?,?, 'new', ?, ?)",
+            (rec_id, run_id, pid, p.get("score", 0),
              util.dumps({"tldr": tldr, "why_you": why}), "", "{}", util.utcnow()),
         )
+        rec_ids.append(rec_id)
     run_log = "; ".join(dict.fromkeys(source_failures or srcs.LAST_SOURCE_FAILURES))
     db.x("INSERT INTO digest_runs(id, ts, count, profile_version, log) VALUES (?,?,?,?,?)",
          (run_id, util.utcnow(), len(top), prof["version"], run_log))
@@ -113,7 +125,11 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
             from app import push
 
             body = "\n".join(f"- {p['title']}（{p.get('score', 0)}）" for p in top[:8])
-            push.send(f"每日雷达 {len(top)} 篇", body)
+            pushed = push.send(f"每日论文雷达 {len(top)} 篇", body)
+            sent = pushed.get("sent", []) if isinstance(pushed, dict) else []
+            if sent and rec_ids:
+                marks = ",".join("?" * len(rec_ids))
+                db.x(f"UPDATE recommendations SET status='pushed' WHERE id IN ({marks})", tuple(rec_ids))
         except Exception as e:
             log.warning("feishu push failed: %s", e)
     prog(1.0, "完成")
@@ -124,20 +140,37 @@ def latest(limit: int = 20) -> dict:
     run = db.one("SELECT * FROM digest_runs ORDER BY ts DESC LIMIT 1")
     if not run:
         return {"run": None, "items": [], "profile": profile.get()}
+    current_profile = profile.get()
+    display_run = run
+    stale = False
+    if int(run.get("count") or 0) == 0:
+        previous = db.one("SELECT * FROM digest_runs WHERE count > 0 ORDER BY ts DESC LIMIT 1")
+        if previous:
+            display_run = previous
+            stale = True
     rows = db.q(
         "SELECT r.*, p.title, p.authors, p.abstract, p.url, p.pdf_url, p.published, "
         "p.external_id, s.id AS source_id, s.status AS source_status "
         "FROM recommendations r JOIN papers p ON p.id=r.paper_id "
         "LEFT JOIN sources s ON s.external_id = p.external_id "
         "WHERE r.run_id=? ORDER BY r.score DESC LIMIT ?",
-        (run["id"], limit),
+        (display_run["id"], limit),
     )
     items = []
     for r in rows:
         reasons = util.jloads(r["reasons"], {})
         items.append({**r, "tldr": reasons.get("tldr", ""), "why_you": reasons.get("why_you", ""),
                       "ingested": r["source_status"] if r.get("source_id") else ""})
-    return {"run": run, "items": items, "degraded": bool((run.get("log") or "").strip()), "profile": profile.get()}
+    stale_profile = stale and int(display_run.get("profile_version") or 0) != int(current_profile.get("version") or 0)
+    return {
+        "run": run,
+        "items": items,
+        "stale": stale,
+        "degraded": bool((run.get("log") or "").strip()),
+        "stale_profile": stale_profile,
+        "items_run": display_run,
+        "profile": current_profile,
+    }
 
 
 def history(limit: int = 30) -> list[dict]:
@@ -149,7 +182,7 @@ def history(limit: int = 30) -> list[dict]:
 
 
 def feedback(rec_id: str, status: str, terms: list[str] | None = None, note: str = "") -> dict:
-    if status not in {"read", "noted", "ignored", "blacklisted", "pinned", "pushed"}:
+    if status not in {"new", "read", "noted", "ignored", "blacklisted", "pinned", "pushed"}:
         raise ValueError("bad status")
     db.x("UPDATE recommendations SET status=?, feedback=? WHERE id=?",
          (status, util.dumps({"terms": terms or [], "note": note}), rec_id))
@@ -158,7 +191,7 @@ def feedback(rec_id: str, status: str, terms: list[str] | None = None, note: str
     return {"ok": True}
 
 
-# ---------------- 论文多轮问答（雷达页原地追问，判断是否值得入库） ----------------
+# ---------------- 论文多轮问答（论文雷达页原地追问，判断是否值得入库） ----------------
 
 _PAPER_QA_HISTORY_MAX = 10  # 只带最近 N 条历史进上下文，控制 token 与成本
 

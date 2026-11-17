@@ -192,3 +192,10 @@ export const kbWebBase = defineRpc({
   input: z.object({ repo: z.string() }),
   output: z.object({ base: z.string() }),
 });
+
+// 面板打开时静默探活；服务未运行时由插件后台拉起，不显示首次启动向导。
+export const kbEnsureService = defineRpc({
+  name: "kb.ensure_service",
+  input: z.object({ repo: z.string() }),
+  output: z.object({ up: z.boolean(), started: z.boolean(), port: z.number(), error: z.string().optional() }),
+});

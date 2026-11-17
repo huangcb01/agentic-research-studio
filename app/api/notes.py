@@ -65,9 +65,17 @@ def create_note(body: dict):
     title = (body.get("title") or "未命名笔记").strip() or "未命名笔记"
     sids = body.get("source_ids", []) or []
     note_id = service.create_note(title, sids)
-    md = generator.generate_note_md(title, sids)
-    service.persist_note(note_id, md, "ai")
-    return {"note_id": note_id}
+
+    # 空白笔记立即可编辑；带来源的 AI 生成放入后台，避免创建动作阻塞数分钟。
+    skeleton = sections.build_note_md(title, sids, db.utcnow(), {})
+    service.persist_note(note_id, skeleton, "user")
+    if not sids:
+        return {"note_id": note_id, "status": "ready"}
+
+    from app.workers import base
+
+    job_id = base.launch("note", "--note-id", note_id, agent="note-writer")
+    return {"note_id": note_id, "job_id": job_id, "status": "processing"}
 
 
 @router.get("/{note_id}")

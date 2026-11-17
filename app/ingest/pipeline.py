@@ -226,7 +226,8 @@ def edit_segment_text(source_id: str, seq: int, text: str, actor: str = "user") 
 
 def delete_source(source_id: str, actor: str = "user") -> None:
     """删除来源：笔记引用改写 + 向量/索引/分类/原件清理（Web 与 MCP 共用）。"""
-    from app.notes import attachments, service as note_service
+    from app.notes import attachments
+    from app.notes import service as note_service
 
     if not db.one("SELECT id FROM sources WHERE id=?", (source_id,)):
         raise ValueError("unknown source")

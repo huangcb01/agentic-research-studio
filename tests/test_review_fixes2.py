@@ -151,17 +151,15 @@ def test_ssrf_redirect_blocked(client, monkeypatch):
 
 
 def test_load_overrides_whitelist(monkeypatch):
-    """settings.json 只能覆盖 _EDITABLE 白名单内的键（防止 auth_enabled 等被同步文件改写）。"""
+    """settings.json 只能覆盖 _EDITABLE 白名单内的键。"""
     from app.api import admin
     from app.core import paths
 
     monkeypatch.setattr(cfg.settings, "digest_size", 8)
-    monkeypatch.setattr(cfg.settings, "auth_enabled", True)
     p = paths.state_dir() / "settings.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({
         "digest_size": 5,
-        "auth_enabled": False,   # 非白名单：不得生效
         "data_dir": "/tmp/hack",  # 非白名单：不得生效
         "is_primary": False,     # 非白名单（每机 .env）：不得生效
         "totally_unknown_key": 123,
@@ -169,7 +167,6 @@ def test_load_overrides_whitelist(monkeypatch):
 
     admin.load_overrides()
     assert cfg.settings.digest_size == 5, "白名单内的键应生效"
-    assert cfg.settings.auth_enabled is True, "auth_enabled 被 settings.json 改写了"
     assert cfg.settings.data_dir != "/tmp/hack"
     assert cfg.settings.is_primary is True
 
@@ -183,45 +180,6 @@ def test_masked_settings(client, monkeypatch):
     out = client.get("/api/admin/settings").json()["settings"]
     assert "123456789" not in str(out["s2_api_key"]), "s2_api_key 明文外泄"
     assert "secret-99" not in str(out["push_feishu_webhook"]), "feishu webhook 明文外泄"
-
-
-# ---------------- P4-19 ?token= 仅限 file 子资源 ----------------
-
-
-def test_token_query_param_only_for_file(client, monkeypatch):
-    monkeypatch.setattr(cfg.settings, "auth_enabled", True)
-    monkeypatch.setattr(cfg.settings, "auth_password", "pw1")
-    tok = client.post("/api/admin/login", json={"password": "pw1"}).json()["token"]
-    out = _ingest("# 内联二\n\n正文内容。\n")
-
-    r = client.get(f"/api/sources/{out['source_id']}/file?inline=1&token={tok}")
-    assert r.status_code == 200, "file 子资源应接受 ?token="
-    r2 = client.get("/api/admin/settings?token=" + tok)
-    assert r2.status_code == 401, "非 file 端点不应接受查询参数 token"
-
-
-# ---------------- P2-5 research pdf_url 公网校验 ----------------
-
-
-def test_research_rejects_private_pdf_url(monkeypatch):
-    """pdf_url 来自外部 API，下载前必须过公网校验；拒绝时跳过并记事件。"""
-    from app.agents import research
-
-    calls: list[str] = []
-
-    def fake_get(url, **kw):
-        calls.append(url)
-        raise AssertionError(f"downloaded unvalidated url: {url}")
-
-    monkeypatch.setattr(httpx, "get", fake_get)
-    papers = [{
-        "external_id": "s2:abc", "title": "t", "authors": "", "abstract": "",
-        "url": "https://x/p", "pdf_url": "http://127.0.0.1:9999/steal.pdf",
-    }]
-    new = research._ingest_papers(papers)
-    assert new == []
-    assert calls == [], "未校验的私网 pdf_url 被直接下载了"
-    assert db.q("SELECT action FROM events WHERE action='research-ingest-fail'"), "跳过必须记事件"
 
 
 # ---------------- P2-7 冲突消解锁 TTL ----------------

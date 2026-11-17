@@ -147,8 +147,8 @@ export function KbNotesPanel({
       const r = (await api("/api/notes", {
         method: "POST",
         body: { title, source_ids: sids },
-      })) as { note_id: string };
-      toast.show("笔记已生成", { variant: "success" });
+      })) as { note_id: string; job_id?: string; status?: string };
+      toast.show(r.job_id ? "笔记已创建，AI 内容正在后台生成" : "空白笔记已创建", { variant: "success" });
       setNewTitle("");
       setPickSrc({});
       void q.refetch();
@@ -415,7 +415,7 @@ export function KbNotesPanel({
       )}
       {notes.length === 0 && cats.length === 0 && !q.isLoading && (
         <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>
-          暂无笔记。在雷达页点「入库」后自动生成，或用上方表单新建。
+          暂无笔记。在论文雷达页点「入库」后自动生成，或用上方表单新建。
         </Text>
       )}
 

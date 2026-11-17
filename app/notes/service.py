@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import re
+from pathlib import Path
 
 from app.core import db, paths, store, util
 from app.core.vectors import get_embedder, get_vector_store

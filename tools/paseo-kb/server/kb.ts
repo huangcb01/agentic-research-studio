@@ -1,5 +1,5 @@
-import { execFile, execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
@@ -9,6 +9,7 @@ import {
   kbApi,
   kbExportFile,
   kbFeedback,
+  kbEnsureService,
   kbIngest,
   kbIngestPath,
   kbJobs,
@@ -181,21 +182,10 @@ async function discoverRepo(context: PluginHandlerContext): Promise<string | nul
   return cachedRepo;
 }
 
-let cachedHost = "";
-
-/** Web 服务可达地址（Tailscale IP 优先，供附件 URL 点击跳转）；端口取 .env 的 KB_PORT。 */
+/** Web 服务可达地址（个人模式固定回环地址）；端口取 .env 的 KB_PORT。 */
 function webBase(root: string): string {
   const port = readKbEnv(root).port ?? 8000;
-  if (!cachedHost) {
-    try {
-      const ip = execFileSync("tailscale", ["ip", "-4"], { timeout: 3_000 }).toString().trim();
-      if (ip) cachedHost = ip;
-    } catch {
-      // tailscale 不可用
-    }
-    if (!cachedHost) cachedHost = "127.0.0.1";
-  }
-  return `http://${cachedHost}:${port}`;
+  return `http://127.0.0.1:${port}`;
 }
 
 // 暂存选中内容（30 分钟有效）：笔记编辑区「附加到消息」→ 附件 picker 置顶展示，无需搜索词
@@ -335,8 +325,8 @@ export async function feedback({ repo, recId, status }: RpcInput<typeof kbFeedba
 export async function ingest({ repo, arxivId }: RpcInput<typeof kbIngest>) {
   const root = requireKbRepo(repo);
   const env = readKbEnv(root);
-  if (!env.writable || !env.token) {
-    throw new Error("写操作已关闭：请在 KB 仓库 .env 设置 KB_MCP_WRITABLE=1 与 KB_MCP_TOKEN");
+  if (!env.writable) {
+    throw new Error("写操作已关闭：请在 KB 仓库 .env 设置 KB_MCP_WRITABLE=1");
   }
   // 等价 Web POST /api/sources/arxiv：新论文下载入库，failed 来源自动转重试
   return (await runKb(root, ["ingest", arxivId], 300_000)) as z.input<typeof kbIngest.output>;
@@ -419,6 +409,7 @@ export async function note({ repo, noteId }: RpcInput<typeof kbNote>) {
 const ANCHOR_RE = /\[\[@src:([A-Za-z0-9_\-]+)#(\d+)\]\]/g;
 
 async function renderCites(root: string, md: string): Promise<string> {
+  const base = webBase(root);
   const seen: Array<{ sid: string; seq: number }> = [];
   const num = new Map<string, number>();
   for (const m of md.matchAll(ANCHOR_RE)) {
@@ -433,14 +424,27 @@ async function renderCites(root: string, md: string): Promise<string> {
   for (const { sid, seq } of seen) {
     out = out.split(`[[@src:${sid}#${seq}]]`).join(`[${num.get(`${sid}#${seq}`)}]`);
   }
-  const titleOf = new Map<string, string>();
-  for (const sid of [...new Set(seen.map((a) => a.sid))]) {
-    const r = (await httpGet(root, `/api/sources/${encodeURIComponent(sid)}`)) as { title?: string } | null;
-    const t = r?.title || sid;
-    titleOf.set(sid, t.length > 40 ? `${t.slice(0, 40)}…` : t);
+  const details = await Promise.all(
+    seen.map(async (a) => {
+      const [src, seg] = await Promise.all([
+        httpGet(root, `/api/sources/${encodeURIComponent(a.sid)}`),
+        httpGet(root, `/api/sources/${encodeURIComponent(a.sid)}/segments/${a.seq}`),
+      ]);
+      const title = String((src as { title?: string } | null)?.title || a.sid);
+      const loc = (seg as { locator?: string } | null)?.locator || "{}";
+      let page = 0;
+      try { page = Number((JSON.parse(loc) as { page?: number }).page || 0); } catch { page = 0; }
+      return { ...a, title: title.length > 40 ? `${title.slice(0, 40)}…` : title, page };
+    }),
+  );
+  for (const [i, a] of details.entries()) {
+    const marker = `[[@src:${a.sid}#${a.seq}]]`;
+    const href = `${base}/api/sources/${encodeURIComponent(a.sid)}/file?inline=1${a.page ? `#page=${a.page}` : ""}`;
+    out = out.split(`\`${marker}\``).join(`[${i + 1}](<${href}>)`);
+    out = out.split(marker).join(`[${i + 1}](<${href}>)`);
   }
-  const refs = seen
-    .map((a, i) => `${i + 1}. ${titleOf.get(a.sid) ?? a.sid} · 段 ${a.seq}`)
+  const refs = details
+    .map((a, i) => `${i + 1}. [${a.title}](<${base}/api/sources/${encodeURIComponent(a.sid)}/file?inline=1${a.page ? `#page=${a.page}` : ""}>) · 段 ${a.seq}${a.page ? ` · p${a.page}` : ""}`)
     .join("\n");
   return `${out.trimEnd()}\n\n**引文**\n${refs}\n`;
 }
@@ -453,12 +457,11 @@ export async function jobs({ repo }: RpcInput<typeof kbJobs>) {
 }
 
 // ---------------- RPC：通用 API 透传 / 文件入库 / 导出 ----------------
-// Web 功能迁入面板的数据通道：panel 组件经 kb.api 直打 /api/*。
-// 本机 KB_AUTH_ENABLED=false（bind 127.0.0.1）故无需鉴权头；若将来对端
-// 开启 auth，面板写操作会 401（读同理），届时再补密码派生 token。
+// Paseo-only 个人模式：panel 经 kb.api 直打本机 /api/*，不走登录流程。
 
 export async function api({ repo, path, method, body }: RpcInput<typeof kbApi>) {
   const root = requireKbRepo(repo);
+  await ensureService({ repo });
   const env = readKbEnv(root);
   const base = `http://127.0.0.1:${env.port ?? 8000}`;
   // 长任务（regenerate / add-source / recluster 等走 LLM）放宽到 3 分钟
@@ -500,6 +503,85 @@ export async function api({ repo, path, method, body }: RpcInput<typeof kbApi>) 
   }
 }
 
+type ServiceResult = { up: boolean; started: boolean; port: number; error?: string };
+let ensureInFlight: Promise<ServiceResult> | null = null;
+
+/** 探活并按需启动本机 FastAPI。无向导、无登录：Paseo 面板打开时自动准备后台。 */
+export function ensureService({ repo }: RpcInput<typeof kbEnsureService>): Promise<ServiceResult> {
+  if (ensureInFlight) return ensureInFlight;
+  ensureInFlight = ensureServiceOnce(repo).finally(() => {
+    ensureInFlight = null;
+  });
+  return ensureInFlight;
+}
+
+async function ensureServiceOnce(repo: string): Promise<ServiceResult> {
+  const root = requireKbRepo(repo);
+  const env = readKbEnv(root);
+  const port = env.port ?? 8000;
+  const health = await httpGet(root, "/healthz");
+  if (health) return { up: true, started: false, port };
+
+  const cacheDir = env.dataDir ? join(env.dataDir, "cache") : join(root, "data", "cache");
+  const lockPath = join(cacheDir, "paseo-service.lock");
+  mkdirSync(cacheDir, { recursive: true });
+  let lockFd: number | null = null;
+  try {
+    lockFd = openSync(lockPath, "wx");
+  } catch {
+    try {
+      if (Date.now() - statSync(lockPath).mtimeMs > 10 * 60_000) {
+        unlinkSync(lockPath);
+        lockFd = openSync(lockPath, "wx");
+      }
+    } catch {
+      // 其他 worker 的锁仍然有效，下面等待它完成。
+    }
+    if (lockFd !== null) {
+      // 抢到陈旧锁后继续走当前 worker 的启动路径。
+    } else {
+    // 另一个 Paseo worker 正在启动；只等待它完成，不再重复拉起进程。
+    const waitDeadline = Date.now() + 180_000;
+    while (Date.now() < waitDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (await httpGet(root, "/healthz")) return { up: true, started: false, port };
+    }
+    return { up: false, started: false, port, error: "另一个后台服务启动尝试未就绪，请稍后重试" };
+    }
+  }
+
+  try {
+    const child = spawn(
+      "uv",
+      ["run", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", String(port)],
+      {
+        cwd: root,
+        env: { ...process.env, KB_BIND_HOST: "127.0.0.1", KB_PORT: String(port) },
+        detached: true,
+        stdio: "ignore",
+      },
+    );
+    child.unref();
+  } catch (e) {
+    closeSync(lockFd);
+    unlinkSync(lockPath);
+    return { up: false, started: false, port, error: `无法启动后台服务：${String(e)}` };
+  }
+
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (await httpGet(root, "/healthz")) {
+      closeSync(lockFd);
+      unlinkSync(lockPath);
+      return { up: true, started: true, port };
+    }
+  }
+  closeSync(lockFd);
+  unlinkSync(lockPath);
+  return { up: false, started: true, port, error: `后台服务未在 ${port} 端口就绪，请检查 uv/服务日志` };
+}
+
 /** Web 服务可达地址（面板内打开 PDF 原件 / 附件走系统浏览器用）。 */
 export async function webBaseRpc({ repo }: RpcInput<typeof kbWebBase>) {
   const root = requireKbRepo(repo);
@@ -510,8 +592,8 @@ export async function webBaseRpc({ repo }: RpcInput<typeof kbWebBase>) {
 export async function ingestPath({ repo, path }: RpcInput<typeof kbIngestPath>) {
   const root = requireKbRepo(repo);
   const env = readKbEnv(root);
-  if (!env.writable || !env.token) {
-    throw new Error("写操作已关闭：请在 KB 仓库 .env 设置 KB_MCP_WRITABLE=1 与 KB_MCP_TOKEN");
+  if (!env.writable) {
+    throw new Error("写操作已关闭：请在 KB 仓库 .env 设置 KB_MCP_WRITABLE=1");
   }
   const abs = isAbsolute(path) ? path : join(root, path);
   if (!existsSync(abs) || !statSync(abs).isFile()) throw new Error(`文件不存在：${abs}`);

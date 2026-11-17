@@ -2,6 +2,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerHook } from "./server/hook";
 import {
   api,
+  ensureService,
   exportFile,
   feedback,
   ingest,
@@ -20,6 +21,7 @@ import {
   kbApi,
   kbExportFile,
   kbFeedback,
+  kbEnsureService,
   kbIngest,
   kbIngestPath,
   kbJobs,
@@ -54,5 +56,6 @@ export default function contribute(server: PluginServerContext) {
   server.handle(kbIngestPath, ingestPath);
   server.handle(kbExportFile, exportFile);
   server.handle(kbWebBase, webBaseRpc);
+  server.handle(kbEnsureService, ensureService);
   return () => {};
 }

@@ -113,6 +113,14 @@ def test_edit_segment_reembeds(kb_env, monkeypatch):
     assert _call("kb_edit_segment", {"source_id": "src_test1", "seq": 9, "text": "x"})["isError"]
 
 
+def test_create_research_note_type(kb_env, monkeypatch):
+    _enable_writable(monkeypatch)
+    from app.core import db
+
+    result = _result(_call("kb_create_note", {"title": "研究笔记", "note_type": "research"}))
+    assert db.one("SELECT type FROM notes WHERE id=?", (result["note_id"],))["type"] == "research"
+
+
 def test_kbstat_snapshot(kb_env):
     from app import kbstat
 

@@ -112,9 +112,27 @@ def test_digest_run_and_feedback():
     assert db.one("SELECT status FROM recommendations WHERE id=?", (rec["id"],))["status"] == "read"
 
 
+def test_digest_does_not_repeat_existing_papers():
+    paper = {"external_id": "2401.repeat", "title": "Repeatable Paper", "authors": "A",
+             "abstract": "a paper about repeatable experiments", "url": "u", "pdf_url": "p",
+             "published": "2024-01-01", "venue": "arXiv"}
+    first = digest.run(papers=[paper])
+    second = digest.run(papers=[paper])
+    assert first["count"] == 1
+    assert second["count"] == 0
+    assert db.one("SELECT status FROM recommendations WHERE run_id=?", (first["run_id"],))["status"] == "new"
+    assert db.q("SELECT id FROM recommendations WHERE run_id=?", (second["run_id"],)) == []
+
+
 def test_profile_blacklist_from_feedback():
     res = pipeline.prepare(b"# X\n\nsome quantum text\n", "x.md")
     pipeline.run_ingest(res["source_id"], res["parsed"])
+    from app.classify import tree
+
+    db.x("UPDATE sources SET external_id=?, type='paper' WHERE id=?", ("e1", res["source_id"]))
+    paper = tree.create_category("论文")
+    db.x("INSERT INTO category_items(category_id, item_kind, item_id, score, origin) VALUES (?,?,?,?,?)",
+         (paper, "source", res["source_id"], 1.0, "user"))
     papers = [{"external_id": "e1", "title": "Quantum thing", "authors": "a",
                "abstract": "quantum stuff", "url": "u", "pdf_url": "p", "published": "2024", "venue": "arXiv"}]
     digest.run(papers=papers)
@@ -125,7 +143,7 @@ def test_profile_blacklist_from_feedback():
     assert "quantum" in profile.get()["blacklist"]
 
 
-def test_profile_absorbs_noted_recommendations():
+def test_profile_ignores_noted_recommendations_outside_paper_scope():
     from app.discovery import profile
 
     papers = [
@@ -139,9 +157,9 @@ def test_profile_absorbs_noted_recommendations():
     # 未反馈前，该论文的关键词不进画像
     assert "splatting" not in profile.get()["keywords"]
 
-    # 「记住」后进入长窗关键词（雷达打分会因此加权同类论文）
+    # 推荐尚未归入「论文」分类，兴趣画像不读取它
     digest.feedback(rec["id"], "noted")
-    assert "splatting" in profile.get()["keywords"]
+    assert "splatting" not in profile.get()["keywords"]
 
 
 def test_noted_title_deduped_against_sources():
@@ -153,6 +171,15 @@ def test_noted_title_deduped_against_sources():
          ("src_a", "paper", "Alpha Beta One", "ready", util.utcnow()))
     db.x("INSERT INTO sources(id, type, title, status, created_at) VALUES (?,?,?,?,?)",
          ("src_t", "paper", "Target Paper Alpha", "ready", util.utcnow()))
+    cat = db.one("SELECT id FROM categories WHERE name='论文'")
+    if not cat:
+        from app.classify import tree
+
+        cat = {"id": tree.create_category("论文")}
+    db.x("INSERT INTO category_items(category_id, item_kind, item_id, score, origin) VALUES (?,?,?,?,?)",
+         (cat["id"], "source", "src_a", 1.0, "user"))
+    db.x("INSERT INTO category_items(category_id, item_kind, item_id, score, origin) VALUES (?,?,?,?,?)",
+         (cat["id"], "source", "src_t", 1.0, "user"))
     papers = [
         {"external_id": "2401.44444", "title": "Target Paper Alpha", "authors": "A",
          "abstract": "target paper alpha.", "url": "u", "pdf_url": "p",
@@ -163,8 +190,29 @@ def test_noted_title_deduped_against_sources():
     digest.feedback(rec["id"], "noted")
 
     kws = profile.get()["keywords"]
-    # 去重后 target 频次=1（与 beta/one 并列），若双重加权则 target=2 会排到它们前面
-    assert kws.index("one") < kws.index("target")
+    # 画像经过模型总结后顺序不再是频次排序，但同名来源不能重复贡献关键词。
+    assert "one" in kws and "target" in kws
+    assert kws.count("target") == 1
+
+
+def test_profile_only_reads_paper_category_subtree():
+    from app.classify import tree
+    from app.discovery import profile
+
+    paper = tree.create_category("论文")
+    child = tree.create_category("多模态论文", paper)
+    other = tree.create_category("附件")
+    db.x("INSERT INTO sources(id, type, title, status, created_at) VALUES (?,?,?,?,?)",
+         ("src_paper_scope", "paper", "Vision Language Alignment", "ready", util.utcnow()))
+    db.x("INSERT INTO sources(id, type, title, status, created_at) VALUES (?,?,?,?,?)",
+         ("src_other_scope", "text", "Cooking Recipes", "ready", util.utcnow()))
+    db.x("INSERT INTO category_items(category_id, item_kind, item_id, score, origin) VALUES (?,?,?,?,?)",
+         (child, "source", "src_paper_scope", 1.0, "user"))
+    db.x("INSERT INTO category_items(category_id, item_kind, item_id, score, origin) VALUES (?,?,?,?,?)",
+         (other, "source", "src_other_scope", 1.0, "user"))
+    kws = profile.build_profile()["keywords"]
+    assert "vision" in kws and "alignment" in kws
+    assert "cooking" not in kws and "recipes" not in kws
 
 
 def test_latest_marks_ingested_state():

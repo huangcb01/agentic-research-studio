@@ -130,8 +130,8 @@ export function KbPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProp
             muted,
           )}
 
-          <SectionTitle color={fg}>最新雷达</SectionTitle>
-          {!s.latest_digest?.items?.length && line("暂无雷达结果", muted)}
+          <SectionTitle color={fg}>最新论文雷达</SectionTitle>
+          {!s.latest_digest?.items?.length && line("暂无论文雷达结果", muted)}
           {s.latest_digest?.run?.ts && line(`运行时间 ${s.latest_digest.run.ts.slice(0, 16)} (UTC)`, muted, 13)}
           {s.latest_digest?.items?.slice(0, 5).map((it, i) => (
             <View key={i} style={{ backgroundColor: surface1, borderRadius: 6, padding: 8, marginBottom: 6, borderWidth: 1, borderColor: border }}>

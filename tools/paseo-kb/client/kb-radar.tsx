@@ -1,4 +1,4 @@
-/** 知识库雷达面板：最新推荐 + TL;DR + 问答/问 agent/入库/忽略 + 论文多轮追问
+/** 论文雷达面板：最新推荐 + TL;DR + 问答/问 agent/入库/忽略 + 论文多轮追问
  *  + 版本更新 + 兴趣画像 + 立即运行 + 运行历史。 */
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -13,7 +13,7 @@ import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { kbFeedback, kbIngest, kbJobs, kbQa, kbRadar } from "../shared/kb";
 import { KbMarkdown } from "./kb-markdown";
-import { card, chipBtn, chipText, muted, useKbApi } from "./kb-ui";
+import { card, chipBtn, chipText, inputStyle, muted, useKbApi } from "./kb-ui";
 
 interface RadarItem {
   id: string;
@@ -58,7 +58,7 @@ const AGENT_PROVIDER = "opencode/newapi/qwen3.8-27b";
 function buildAgentPrompt(it: RadarItem, history: QaMsg[]): string {
   const sid = it.source_id ?? "";
   const lines = [
-    "你是论文深读问答助手。用户正在「知识库雷达」评估下面这篇论文是否值得入库细读，现在开这个会话向你深度追问（多轮对话，「它的方法」「这个模型」等指代本文）。",
+    "你是论文深读问答助手。用户正在「论文雷达」评估下面这篇论文是否值得入库细读，现在开这个会话向你深度追问（多轮对话，「它的方法」「这个模型」等指代本文）。",
     "",
     "## 论文信息",
     `TITLE: ${it.title ?? ""}`,
@@ -400,7 +400,7 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
     staleTime: 30_000,
   });
 
-  // 版本更新 / 兴趣画像 / 历史（Web 雷达页同款数据）
+  // 版本更新 / 兴趣画像 / 历史（论文雷达页同款数据）
   const updQ = useQuery({
     queryKey: ["kb-radar-updates", repo],
     queryFn: () => api("/api/digest/updates?limit=20") as Promise<{ updates: RadarItem[] }>,
@@ -425,6 +425,7 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
   const [showProfile, setShowProfile] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [running, setRunning] = useState(false);
+  const [pinText, setPinText] = useState("");
 
   const [ingesting, setIngesting] = useState<Record<string, string>>({});
   const [radarJobId, setRadarJobId] = useState<string | null>(null);
@@ -488,9 +489,12 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
   const c = theme.colors;
   const items = (q.data as { items?: RadarItem[] } | undefined)?.items ?? [];
   const runTs = (q.data as { run?: { ts?: string } } | undefined)?.run?.ts ?? "";
+  const stale = Boolean((q.data as { stale?: boolean } | undefined)?.stale);
+  const staleProfile = Boolean((q.data as { stale_profile?: boolean } | undefined)?.stale_profile);
   const updates: RadarItem[] = (updQ.data as { updates?: RadarItem[] } | undefined)?.updates ?? [];
-  const prof = (profQ.data as { profile?: { version?: number; keywords?: string[] } } | undefined)?.profile;
+  const prof = (profQ.data as { profile?: { version?: number; keywords?: string[]; paper_sources?: number; summary?: string } } | undefined)?.profile;
   const histItems: Array<Record<string, unknown>> = (histQ.data as { items?: Array<Record<string, unknown>> } | undefined)?.items ?? [];
+  const recStatusLabel: Record<string, string> = { new: "待处理", pushed: "已推送", read: "已读", noted: "已收藏", ignored: "已忽略", blacklisted: "已拉黑", pinned: "已收藏" };
 
   async function doRunRadar() {
     if (!repo || running) return;
@@ -536,7 +540,7 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
     <ScrollView style={{ flex: 1, padding: pad, backgroundColor: c.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 10, gap: 6 }}>
         <Text style={{ color: c.foreground, fontSize: 19, fontWeight: "700", flex: 1 }}>
-          知识库雷达 {runTs ? `· ${runTs.slice(5, 16).replace("T", " ")} UTC` : ""}
+          论文雷达 {runTs ? `· ${runTs.slice(5, 16).replace("T", " ")} UTC` : ""}
         </Text>
         <Pressable
           accessibilityRole="button"
@@ -554,6 +558,9 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
           <Text style={{ color: c.foreground, fontSize: 14 }}>{q.isFetching ? "…" : "刷新"}</Text>
         </Pressable>
       </View>
+      {stale && <Text style={{ color: c.statusWarning, fontSize: 12, marginBottom: 8 }}>
+        {staleProfile ? "本次抓取未成功，当前显示旧画像生成的历史推荐；它不代表当前论文画像。" : "本次抓取未成功，当前显示最近一次成功的推荐结果。"}
+      </Text>}
 
       {/* ---------- 版本更新 / 兴趣画像 / 历史（可折叠） ---------- */}
       <View style={{ flexDirection: "row", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
@@ -600,7 +607,8 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
           {profQ.isLoading && <Text style={muted(c)}>加载…</Text>}
           {!!prof && (
             <>
-              <Text style={muted(c, 12)}>兴趣画像 v{String(prof.version ?? 0)}（雷达据此打分，采纳/忽略会微调）</Text>
+              <Text style={muted(c, 12)}>兴趣画像 v{String(prof.version ?? 0)}（论文来源 {String(prof.paper_sources ?? 0)} 篇；仅使用「论文」分类子树，反馈会微调）</Text>
+              {!!prof.summary && <Text style={{ ...muted(c, 12), marginTop: 6 }}>{prof.summary}</Text>}
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 6 }}>
                 {(prof.keywords ?? []).map((k) => (
                   <Text
@@ -618,6 +626,28 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
                   </Text>
                 ))}
               </View>
+              <View style={{ flexDirection: "row", gap: 6, marginTop: 8 }}>
+                <TextInput
+                  value={pinText}
+                  onChangeText={setPinText}
+                  placeholder="固定主题，用逗号分隔…"
+                  placeholderTextColor={c.foregroundMuted}
+                  style={{ ...inputStyle(c), flex: 1 }}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={!pinText.trim()}
+                  onPress={() => void (async () => {
+                    try {
+                      await api("/api/digest/profile/pin", { method: "POST", body: { terms: pinText.split(",").map((x) => x.trim()).filter(Boolean) } });
+                      setPinText("");
+                      void profQ.refetch();
+                      toast.show("兴趣主题已更新", { variant: "success" });
+                    } catch (e) { toast.error((e as Error).message); }
+                  })()}
+                  style={{ ...chipBtn(c, true, !pinText.trim()) }}
+                ><Text style={chipText(c, true)}>固定</Text></Pressable>
+              </View>
             </>
           )}
         </View>
@@ -631,7 +661,7 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
             <Text key={i} style={muted(c, 12)}>
               {String(h.ts ?? "").slice(0, 16).replace("T", " ")} UTC
               {h.count != null ? ` · ${String(h.count)} 条` : ""}
-              {h.status ? ` · ${String(h.status)}` : ""}
+              {h.status ? ` · ${recStatusLabel[String(h.status)] ?? String(h.status)}` : ""}
             </Text>
           ))}
         </View>

@@ -1,1 +1,1 @@
-"""REST API routes: sources / notes / categories / digest / export / admin."""
+"""REST API routes: sources / notes / search / qa / categories / digest / export / admin."""

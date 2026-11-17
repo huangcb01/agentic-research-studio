@@ -6,14 +6,12 @@ services:
     build: .
     container_name: akb
     ports:
-      - "${KB_PORT:-8000}:8000"
+      - "127.0.0.1:${KB_PORT:-8000}:8000"
     environment:
       KB_DATA_DIR: /srv/akb/data
       KB_BIND_HOST: 0.0.0.0
       KB_IS_PRIMARY: "${KB_IS_PRIMARY:-true}"
-      # 容器绑定 0.0.0.0，护栏要求必须开启认证——在 .env 里设置 KB_AUTH_PASSWORD，否则应用拒绝启动
-      KB_AUTH_ENABLED: "${KB_AUTH_ENABLED:-true}"
-      KB_AUTH_PASSWORD: "${KB_AUTH_PASSWORD:-}"
+      # 个人模式：宿主机端口只绑定 127.0.0.1，不提供登录流程
       # 本地嵌入（Ollama bge-m3）；未起 Ollama 时自动降级 hash 嵌入
       KB_EMBED_MODE: "${KB_EMBED_MODE:-ollama}"
       KB_EMBED_MODEL: "${KB_EMBED_MODEL:-bge-m3}"

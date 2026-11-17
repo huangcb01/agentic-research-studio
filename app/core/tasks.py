@@ -11,9 +11,6 @@ from app.core import db
 
 log = logging.getLogger("kb.tasks")
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kbjob")
-# 长任务（深度研究等）走独立单槽池，避免长时间占满通用 4 槽池导致短任务饥饿
-_long_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kblong")
-_LONG_KINDS = {"research"}
 
 
 def submit(kind: str, fn, *args, agent: str = "", **kwargs) -> str:
@@ -22,8 +19,7 @@ def submit(kind: str, fn, *args, agent: str = "", **kwargs) -> str:
         "INSERT INTO jobs(id, kind, agent, status, progress, log, created_at) VALUES (?,?,?,?,0,'',?)",
         (job_id, kind, agent, "queued", db.utcnow()),
     )
-    pool = _long_pool if kind in _LONG_KINDS else _pool
-    pool.submit(_run, job_id, fn, args, kwargs)
+    _pool.submit(_run, job_id, fn, args, kwargs)
     return job_id
 
 

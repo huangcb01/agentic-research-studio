@@ -8,7 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRpc, useWorkspace, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { kbNote, kbStage } from "../shared/kb";
 import { KbMarkdown } from "./kb-markdown";
 import { useNoteRequest } from "./kb-note-store";
@@ -316,6 +316,17 @@ function KbNoteBody({
     });
   }
 
+  function doDeleteNote() {
+    Alert.alert("删除笔记", `确定删除「${n?.title ?? noteId}」？文件仍可从 notes/.git 历史恢复。`, [
+      { text: "取消", style: "cancel" },
+      {
+        text: "删除",
+        style: "destructive",
+        onPress: () => void act("delete", () => api(`/api/notes/${encodeURIComponent(noteId)}`, { method: "DELETE" }), "笔记已删除，请关闭当前标签页"),
+      },
+    ]);
+  }
+
   if (d.isError) {
     return (
       <View style={{ flex: 1, padding: pad, backgroundColor: c.surface0, alignItems: "center", justifyContent: "center" }}>
@@ -367,6 +378,9 @@ function KbNoteBody({
         </Pressable>
         <Pressable accessibilityRole="button" onPress={() => void d.refetch()} style={chipBtn(c)}>
           <Text style={chipText(c)}>刷新</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={doDeleteNote} style={{ ...chipBtn(c), borderWidth: 1, borderColor: c.statusDanger }}>
+          <Text style={{ ...chipText(c), color: c.statusDanger }}>删除</Text>
         </Pressable>
       </View>
 

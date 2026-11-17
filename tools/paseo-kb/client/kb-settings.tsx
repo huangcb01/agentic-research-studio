@@ -14,16 +14,25 @@ const FIELDS: Array<{ key: string; label: string; kind: Kind }> = [
   { key: "radar_sources", label: "雷达数据源", kind: "list" },
   { key: "radar_ignore_globs", label: "雷达忽略 glob", kind: "list" },
   { key: "digest_size", label: "雷达条数", kind: "int" },
-  { key: "arxiv_daily_limit", label: "arXiv 日限额", kind: "int" },
+  { key: "arxiv_daily_limit", label: "论文候选池上限", kind: "int" },
+  { key: "radar_lookback_days", label: "论文雷达回看天数", kind: "int" },
   { key: "rerank_candidates", label: "重排候选数", kind: "int" },
   { key: "embed_mode", label: "嵌入模式", kind: "str" },
   { key: "embed_model", label: "嵌入模型", kind: "str" },
   { key: "radar_cron", label: "雷达 cron", kind: "str" },
   { key: "weekly_cron", label: "周报 cron", kind: "str" },
   { key: "lint_cron", label: "体检 cron", kind: "str" },
+  { key: "version_check_cron", label: "版本跟踪 cron", kind: "str" },
   { key: "s2_api_key", label: "Semantic Scholar Key", kind: "str" },
   { key: "push_feishu_webhook", label: "飞书推送 Webhook", kind: "str" },
 ];
+const JOB_LABEL: Record<string, string> = {
+  queued: "排队中", running: "运行中", done: "已完成", failed: "失败",
+};
+const KIND_LABEL: Record<string, string> = {
+  ingest: "来源入库", "note-generate": "笔记生成", radar: "论文雷达",
+  lint: "知识库体检", rebuild: "重建索引", recluster: "重建分类", compile: "编译 Wiki",
+};
 
 function fmtVal(kind: Kind, v: unknown): string {
   if (v === null || v === undefined) return "";
@@ -32,7 +41,10 @@ function fmtVal(kind: Kind, v: unknown): string {
 }
 function parseVal(kind: Kind, raw: string, original: unknown): unknown {
   const s = raw.trim();
-  if (kind === "int") return parseInt(s, 10) || (typeof original === "number" ? original : 0);
+  if (kind === "int") {
+    if (!/^\d+$/.test(s)) throw new Error("请输入非负整数");
+    return parseInt(s, 10);
+  }
   if (kind === "list")
     return s
       ? s.split(",").map((x) => x.trim()).filter(Boolean)
@@ -50,6 +62,7 @@ export function KbSettingsPanel({ theme, layout, workspaceId }: PluginWorkspaceP
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [showEvents, setShowEvents] = useState(false);
+  const [selectedConflict, setSelectedConflict] = useState("");
 
   const settingsQ = useQuery({
     queryKey: ["kb-settings", repo],
@@ -73,6 +86,12 @@ export function KbSettingsPanel({ theme, layout, workspaceId }: PluginWorkspaceP
     queryFn: () => api("/api/admin/sync/syncthing") as Promise<{ installed?: boolean; running?: boolean }>,
     enabled: !!repo,
     refetchInterval: 30_000,
+  });
+  const conflictQ = useQuery({
+    queryKey: ["kb-conflict", repo, selectedConflict],
+    queryFn: () => api(`/api/admin/sync/conflict?rel=${encodeURIComponent(selectedConflict)}`) as Promise<{ base?: string; ours?: string; theirs?: string; main_rel?: string }>,
+    enabled: !!repo && !!selectedConflict,
+    staleTime: 0,
   });
   const jobsQ = useQuery({
     queryKey: ["kb-settings-jobs", repo],
@@ -234,8 +253,21 @@ export function KbSettingsPanel({ theme, layout, workspaceId }: PluginWorkspaceP
         </Text>
         {(sync?.conflicts?.length ?? 0) > 0 && (
           <Text style={{ color: c.statusDanger, fontSize: 13, marginTop: 6 }}>
-            冲突文件：{sync!.conflicts!.join(", ")}
+            冲突文件：
+            {sync!.conflicts!.map((rel) => (
+              <Text key={rel} onPress={() => setSelectedConflict(rel)} style={{ color: selectedConflict === rel ? c.accent : c.statusDanger }}>
+                {` ${rel}`}
+              </Text>
+            ))}
           </Text>
+        )}
+        {!!selectedConflict && conflictQ.data && (
+          <View style={{ backgroundColor: c.surface0, borderRadius: 6, padding: 8, marginTop: 8 }}>
+            <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "600" }}>三方预览：{conflictQ.data.main_rel}</Text>
+            <Text selectable style={{ color: c.foregroundMuted, fontSize: 11, lineHeight: 15, maxHeight: 180, marginTop: 5 }}>
+              {`共同版本\n${(conflictQ.data.base || "").slice(0, 800)}\n\n本机版本\n${(conflictQ.data.ours || "").slice(0, 800)}\n\n对端版本\n${(conflictQ.data.theirs || "").slice(0, 800)}`}
+            </Text>
+          </View>
         )}
         <View style={{ flexDirection: "row", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
           {btn(() => void doAction("absorb", "/api/admin/sync/absorb", "已吸收对端改动"), "吸收对端改动", false, !!busy.absorb)}
@@ -284,7 +316,7 @@ export function KbSettingsPanel({ theme, layout, workspaceId }: PluginWorkspaceP
         {jobs.map((j, i) => (
           <View key={String(j.id ?? i)} style={{ marginBottom: i < jobs.length - 1 ? 6 : 0 }}>
             <Text style={{ color: c.foreground, fontSize: 13 }}>
-              {String(j.kind ?? j.agent ?? "job")} · <Text style={{ color: c.foregroundMuted }}>{String(j.status ?? "")}</Text>
+              {KIND_LABEL[String(j.kind ?? "")] ?? String(j.kind ?? j.agent ?? "任务")} · <Text style={{ color: c.foregroundMuted }}>{JOB_LABEL[String(j.status ?? "")] ?? String(j.status ?? "")}</Text>
             </Text>
             {j.progress != null && <Text style={muted(c, 12)}>进度 {String(j.progress)}</Text>}
           </View>

@@ -12,7 +12,7 @@ def kb_env(tmp_path, monkeypatch):
     from app.config import Settings, settings
     from app.core import tasks
 
-    # 测试不读取开发者的模型、认证和推送配置；直接赋值也会在测试结束后还原。
+    # 测试不读取开发者的模型和推送配置；直接赋值也会在测试结束后还原。
     for key, value in Settings(_env_file=None).model_dump().items():
         monkeypatch.setattr(settings, key, value)
     monkeypatch.setattr(settings, "llm_strong_base_url", "")
@@ -35,8 +35,7 @@ def kb_env(tmp_path, monkeypatch):
             futures.append(future)
             return future
         return wrapper
-    for pool in (tasks._pool, tasks._long_pool):
-        monkeypatch.setattr(pool, "submit", tracked_submit(pool.submit))
+    monkeypatch.setattr(tasks._pool, "submit", tracked_submit(tasks._pool.submit))
     db.init_db()
     yield
     _, pending = wait(futures, timeout=30)
