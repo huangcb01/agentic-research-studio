@@ -87,6 +87,17 @@ def test_arxiv_request_passes_explicit_proxy(monkeypatch):
     assert seen["trust_env"] is False
 
 
+def test_feedback_does_not_rebuild_profile_synchronously(monkeypatch):
+    paper = {"external_id": "2401.feedback", "title": "Feedback Paper", "authors": "A",
+             "abstract": "a paper about feedback", "url": "u", "pdf_url": "p",
+             "published": "2024-01-01", "venue": "arXiv"}
+    digest.run(papers=[paper])
+    rec = digest.latest()["items"][0]
+    monkeypatch.setattr(digest.profile, "build_profile", lambda: (_ for _ in ()).throw(AssertionError("slow rebuild")))
+    assert digest.feedback(rec["id"], "ignored")["ok"]
+    assert db.one("SELECT status FROM recommendations WHERE id=?", (rec["id"],))["status"] == "ignored"
+
+
 def test_digest_run_and_feedback():
     # 造兴趣画像：先入一篇 LLM 对齐相关笔记
     res = pipeline.prepare(b"# LLM\n\nlarge language model alignment reward.\n", "seed.md")

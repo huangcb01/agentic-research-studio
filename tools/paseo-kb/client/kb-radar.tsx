@@ -94,6 +94,7 @@ function RadarItem({
   busy,
   onIngest,
   onFeedback,
+  feedbackStatus,
   navigation,
   workspaceId,
 }: {
@@ -104,6 +105,7 @@ function RadarItem({
   busy: boolean;
   onIngest(arxivId: string): void;
   onFeedback(status: string): void;
+  feedbackStatus?: string;
   navigation?: PluginWorkspacePanelProps["navigation"];
   workspaceId: string;
 }) {
@@ -133,7 +135,8 @@ function RadarItem({
 
   const c = theme.colors;
   const done = item.ingested === "ready";
-  const ignored = item.status === "ignored" || item.status === "blacklisted";
+  const visibleStatus = feedbackStatus ?? item.status;
+  const ignored = visibleStatus === "ignored" || visibleStatus === "blacklisted";
   const aid = extractArxivId(item);
 
   const btn = (disabled: boolean) =>
@@ -426,6 +429,7 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
   const [showHistory, setShowHistory] = useState(false);
   const [running, setRunning] = useState(false);
   const [pinText, setPinText] = useState("");
+  const [feedbackStatus, setFeedbackStatus] = useState<Record<string, string>>({});
 
   const [ingesting, setIngesting] = useState<Record<string, string>>({});
   const [radarJobId, setRadarJobId] = useState<string | null>(null);
@@ -691,14 +695,21 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
           busy={!!ingesting[it.id]}
           navigation={navigation}
           workspaceId={workspaceId}
+          feedbackStatus={feedbackStatus[it.id]}
           onIngest={(aid) => void doIngest(it.id, aid)}
           onFeedback={(status) => {
             if (!repo) return;
+            setFeedbackStatus((cur) => ({ ...cur, [it.id]: status }));
             void (async () => {
               try {
                 await feedbackRpc({ repo, recId: it.id, status });
                 void q.refetch();
               } catch (e) {
+                setFeedbackStatus((cur) => {
+                  const next = { ...cur };
+                  delete next[it.id];
+                  return next;
+                });
                 toast.error((e as Error).message);
               }
             })();

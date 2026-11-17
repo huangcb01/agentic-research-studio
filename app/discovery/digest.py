@@ -187,7 +187,8 @@ def feedback(rec_id: str, status: str, terms: list[str] | None = None, note: str
     db.x("UPDATE recommendations SET status=?, feedback=? WHERE id=?",
          (status, util.dumps({"terms": terms or [], "note": note}), rec_id))
     db.record_event("user", "digest-feedback", rec_id, {"status": status, "terms": terms or []})
-    profile.build_profile()
+    # 反馈读取时会动态计算 blacklist；画像的论文范围没有变化，不能在点击反馈的
+    # 同步请求里触发昂贵的 LLM 画像重建，否则「忽略」会被大模型延迟阻塞。
     return {"ok": True}
 
 
