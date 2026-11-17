@@ -122,10 +122,10 @@ def figure_data(rec_id: str, filename: str):
         pix = fitz.Pixmap(str(path))
         if pix.alpha:
             pix = fitz.Pixmap(fitz.csRGB, pix)
-        if pix.width > 480:
-            scale = 480 / pix.width
-            pix = fitz.Pixmap(pix, 480, max(1, int(pix.height * scale)))
-        raw = pix.tobytes("jpeg", jpg_quality=60)
+        if pix.width > 320:
+            scale = 320 / pix.width
+            pix = fitz.Pixmap(pix, 320, max(1, int(pix.height * scale)))
+        raw = pix.tobytes("jpeg", jpg_quality=50)
         mime = "image/jpeg"
     except Exception:
         raw = path.read_bytes()
