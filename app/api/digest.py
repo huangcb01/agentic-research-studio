@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import mimetypes
+
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
@@ -95,6 +98,25 @@ def figure_file(rec_id: str, filename: str):
     if not path:
         raise HTTPException(404, "figure not found")
     return FileResponse(path)
+
+
+@router.get("/{rec_id}/figures/data/{filename}")
+def figure_data(rec_id: str, filename: str):
+    """返回 data URL，供跨 WSL/Windows 的 Paseo 客户端直接渲染。"""
+    row = db.one(
+        "SELECT p.external_id FROM recommendations r JOIN papers p ON p.id=r.paper_id WHERE r.id=?",
+        (rec_id,),
+    )
+    if not row:
+        raise HTTPException(404, "recommendation not found")
+    from app.discovery import figures as figure_service
+
+    path = figure_service.file_path(row["external_id"], filename)
+    if not path:
+        raise HTTPException(404, "figure not found")
+    mime = mimetypes.guess_type(path.name)[0] or "image/png"
+    data = base64.b64encode(path.read_bytes()).decode("ascii")
+    return {"data_url": f"data:{mime};base64,{data}"}
 
 
 @router.get("/profile")

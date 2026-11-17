@@ -11,7 +11,7 @@ import {
 import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
-import { kbFeedback, kbIngest, kbJobs, kbQa, kbRadar, kbWebBase } from "../shared/kb";
+import { kbFeedback, kbIngest, kbJobs, kbQa, kbRadar } from "../shared/kb";
 import { KbMarkdown } from "./kb-markdown";
 import { card, chipBtn, chipText, inputStyle, muted, useKbApi } from "./kb-ui";
 
@@ -134,7 +134,6 @@ function RadarItem({
     void openExternalUrl(url);
   }
   const qaRpc = useRpc(kbQa);
-  const webBaseRpc = useRpc(kbWebBase);
   const api = useKbApi(repo);
   const toast = useToast();
   const paseo = usePaseo();
@@ -146,7 +145,7 @@ function RadarItem({
   const [agentBusy, setAgentBusy] = useState(false);
   const [figuresOpen, setFiguresOpen] = useState(false);
   const [figureState, setFigureState] = useState<{ status: string; items?: FigureItem[]; error?: string } | null>(null);
-  const [figureBase, setFigureBase] = useState("");
+  const [figureData, setFigureData] = useState<Record<string, string>>({});
 
   const c = theme.colors;
   const done = item.ingested === "ready";
@@ -171,10 +170,6 @@ function RadarItem({
         items?: FigureItem[];
         error?: string;
       };
-      if (data.status === "ready") {
-        const { base } = await webBaseRpc({ repo });
-        setFigureBase(base);
-      }
       setFigureState({ status: data.status ?? "error", items: data.items ?? [], error: data.error });
     } catch (e) {
       setFigureState({ status: "error", items: [], error: (e as Error).message });
@@ -196,6 +191,26 @@ function RadarItem({
       if (timer) clearTimeout(timer);
     };
   }, [figuresOpen, figureState?.status]);
+
+  useEffect(() => {
+    if (!figuresOpen || figureState?.status !== "ready") return;
+    let stopped = false;
+    void Promise.all(
+      (figureState.items ?? []).filter((x) => x.filename && !figureData[x.filename]).map(async (fig) => {
+        try {
+          const data = (await api(
+            `/api/digest/${encodeURIComponent(item.id)}/figures/data/${encodeURIComponent(fig.filename as string)}`,
+          )) as { data_url?: string };
+          if (!stopped && data.data_url) setFigureData((cur) => ({ ...cur, [fig.filename as string]: data.data_url as string }));
+        } catch {
+          // 单张图加载失败不影响其余候选图。
+        }
+      }),
+    );
+    return () => {
+      stopped = true;
+    };
+  }, [figuresOpen, figureState?.status, figureState?.items, api, item.id]);
 
   async function toggleAsk() {
     const next = !expanded;
@@ -394,9 +409,9 @@ function RadarItem({
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
               {figureState.items.map((fig, i) => (
                 <View key={`${fig.filename}-${i}`} style={{ width: 260 }}>
-                  {figureBase && fig.url && (
+                  {fig.filename && figureData[fig.filename] && (
                     <Image
-                      source={{ uri: `${figureBase}${fig.url}` }}
+                      source={{ uri: figureData[fig.filename] }}
                       resizeMode="contain"
                       style={{ width: 260, height: 180, backgroundColor: c.surface2, borderRadius: 6 }}
                     />
