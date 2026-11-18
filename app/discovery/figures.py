@@ -25,7 +25,7 @@ log = logging.getLogger("kb.figures")
 _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
-_EXTRACTOR_VERSION = "html-first-v17"
+_EXTRACTOR_VERSION = "html-first-v27"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -336,9 +336,13 @@ def _render_html_figure(document: str, figure_html: str, output: Path, base_url:
     edge = "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
     if not Path(edge).is_file():
         raise RuntimeError("Windows Edge not found")
+    if _render_full_html_figure(edge, document, figure_html, output, base_url):
+        return
     styles = "\n".join(re.findall(r"<style\b[^>]*>[\s\S]*?</style>", document, flags=re.IGNORECASE))
     proxy = (settings.arxiv_proxy or "").strip() or None
     for href in re.findall(r'<link\b[^>]*rel=["\']stylesheet["\'][^>]*href=["\']([^"\']+)', document, flags=re.IGNORECASE):
+        if any(skip in href for skip in ("typekit.net", "design-system", "/fonts.css")):
+            continue
         try:
             css_url = urljoin(base_url, href)
             css = httpx.get(css_url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=30,
@@ -358,18 +362,21 @@ def _render_html_figure(document: str, figure_html: str, output: Path, base_url:
             log.debug("HTML figure CSS fetch skipped: %s", e)
     html_path = output.with_suffix(".html")
     html_path.write_text(
-        "<!doctype html><meta charset='utf-8'><style>html,body{margin:0;padding:0;background:white;"
-        "color-scheme:light!important}:root{--main-width:52rem;--svg-text-size:1rem;"
-        "--text-font-family:Arial,sans-serif;--ltx-fo-line-height:1.2}"
+        "<!doctype html><html data-theme='light'><head><meta charset='utf-8'>"
+        "<style>html,body{margin:0;padding:0;background:#fff;color-scheme:light!important}"
+        ":root,:root[data-theme=light]{color-scheme:light only!important;"
+        "--background-color:#fff;--text-color:#292929;--image-background-color:#fff}"
         "figure{margin:0!important}.ltx_caption{display:none!important}"
-        "svg foreignObject>.ltx_foreignobject_container{width:100%!important;height:100%!important;"
-        "display:flex!important;align-items:flex-start!important}"
+        "svg foreignObject>.ltx_foreignobject_container{width:var(--ltx-fo-width)!important;"
+        "height:100%!important;display:flex!important;align-items:center!important;"
+        "justify-content:flex-start!important}"
         "svg foreignObject>.ltx_foreignobject_container>.ltx_foreignobject_content{display:block!important;"
-        "line-height:1.2!important;white-space:normal!important;overflow-wrap:anywhere!important}"
-        ".ltx_foreignobject_container,.ltx_foreignobject_content{color:inherit!important;"
-        "background:transparent!important} .ltx_foreignobject_container *,"
-        ".ltx_foreignobject_content *{color:#fff!important;-webkit-text-fill-color:#fff!important}</style>"
-        f"{styles}<body>{figure_html}</body>",
+        "width:100%!important;line-height:1.2!important;white-space:normal!important;"
+        "overflow-wrap:anywhere!important}</style>"
+        f"{styles}"
+        "<style>html[data-theme=light],html[data-theme=light] body{color-scheme:light!important;"
+        "background:#fff!important}</style></head><body>"
+        f"{figure_html}</body></html>",
         encoding="utf-8",
     )
 
@@ -390,6 +397,62 @@ def _render_html_figure(document: str, figure_html: str, output: Path, base_url:
         _trim_white_border(output)
     finally:
         html_path.unlink(missing_ok=True)
+
+
+def _render_full_html_figure(edge: str, document: str, figure_html: str, output: Path, base_url: str) -> bool:
+    """保留完整 arXiv HTML 的父级 CSS/transform，只显示目标 figure。"""
+    match = re.search(r'<figure\b[^>]*\bid=["\']([^"\']+)', figure_html, flags=re.IGNORECASE)
+    if not match:
+        return False
+    figure_id = match.group(1).replace('"', "&quot;")
+    base_tag = f"<base href=\"{html_lib.escape(base_url + '/') }\">"
+    extra = (
+        "<style>html[data-theme=light],html[data-theme=light] body{color-scheme:light!important;"
+        "background:#fff!important}html[data-theme=light] svg.ltx_picture{filter:none!important}"
+        "html[data-theme=light] [style*=\"--ltx-fill-color:\"]{fill:var(--ltx-fill-color)!important}"
+        "html[data-theme=light] [style*=\"--ltx-stroke-color:\"]{stroke:var(--ltx-stroke-color)!important}"
+        "html[data-theme=light] [style*=\"--ltx-fg-color:\"]{color:var(--ltx-fg-color)!important;"
+        "-webkit-text-fill-color:var(--ltx-fg-color)!important}"
+        f"[id=\"{figure_id}\"]{{display:block!important;margin:0!important}}"
+        f"[id=\"{figure_id}\"] .ltx_caption{{display:none!important}}</style>"
+    )
+    full = document.replace("<head>", f"<head>{base_tag}", 1)
+    script = (
+        "<script>document.addEventListener('DOMContentLoaded',()=>{const f=document.querySelector('[id=\\\""
+        + figure_id
+        + "\\\"]');if(f){let n=f;while(n&&n.parentElement&&n.parentElement!==document.body){"
+        "for(const c of Array.from(n.parentElement.children)){if(c!==n)c.style.display='none';}n=n.parentElement;"
+        "}for(const c of Array.from(document.body.children)){if(!c.contains(f))c.style.display='none';}}});</script>"
+    )
+    full = full.replace("</head>", extra + script + "</head>", 1)
+    full = re.sub(r"<html(\b)", r"<html data-theme='light'\1", full, count=1, flags=re.IGNORECASE)
+    # 页面脚本会按系统主题重新写入 data-theme=dark；图像渲染只需要 CSS/SVG，移除脚本避免主题被改回深色。
+    full = re.sub(r"<script\b[\s\S]*?</script>", "", full, flags=re.IGNORECASE)
+    full = full.replace("</head>", script + "</head>", 1)
+    html_path = output.with_suffix(".full.html")
+    html_path.write_text(full, encoding="utf-8")
+
+    def win_path(path: Path) -> str:
+        s = path.resolve().as_posix()
+        if s.startswith("/mnt/") and len(s) > 6:
+            return f"{s[5].upper()}:{s[6:]}".replace("/", "\\")
+        return s
+
+    try:
+        subprocess.run(
+            [edge, "--headless", "--disable-gpu", "--disable-features=WebContentsForceDark", "--force-light-mode",
+             "--no-sandbox", "--hide-scrollbars", "--virtual-time-budget=2000", "--window-size=1600,1200",
+             f"--screenshot={win_path(output)}", f"file:///{win_path(html_path)}"],
+            check=True, timeout=45, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if output.is_file() and output.stat().st_size > 0:
+            _trim_white_border(output)
+            return True
+    except (OSError, subprocess.SubprocessError) as e:
+        log.debug("full HTML figure render unavailable: %s", e)
+    finally:
+        html_path.unlink(missing_ok=True)
+    return False
 
 
 def _convert_svg_foreign_objects(svg: str) -> str:
