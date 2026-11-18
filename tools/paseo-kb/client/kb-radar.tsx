@@ -455,12 +455,15 @@ function RadarItem({
               style={{
                 height: Math.max(
                   230,
-                    Math.min(
-                    540,
-                    (figureWidth || 280) *
-                      (((figureState.items?.[figureIndex]?.height || 3) / (figureState.items?.[figureIndex]?.width || 4))) +
-                      105,
-                  ),
+                    Math.max(
+                      180,
+                      Math.min(
+                        420,
+                        (figureWidth || 280) *
+                          ((figureState.items?.[figureIndex]?.height || 3) /
+                            (figureState.items?.[figureIndex]?.width || 4)),
+                      ),
+                    ),
                 ),
               }}
               onMomentumScrollEnd={(e) => {
