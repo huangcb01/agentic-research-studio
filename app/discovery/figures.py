@@ -137,7 +137,19 @@ def extract(external_id: str, pdf_url: str, rec_id: str, job_id: str = "", title
         return {"status": "processing", "rec_id": rec_id}
     try:
         if job_id:
-            tasks.set_progress(job_id, 0.1, "下载论文 PDF")
+            tasks.set_progress(job_id, 0.1, "优先扫描 arXiv HTML 图像")
+        try:
+            result = _extract_html(external_id, rec_id, title, abstract)
+        except Exception as e:
+            log.info("arXiv HTML unavailable for %s, falling back to PDF: %s", external_id, e)
+            result = {"status": "ready", "rec_id": rec_id, "items": []}
+        # HTML 能提供独立 figure/img 资源时，避免下载和扫描 PDF。
+        if result.get("items"):
+            result = _select_main_figures(result, title, abstract)
+            _write_manifest(external_id, result)
+            return result
+        if job_id:
+            tasks.set_progress(job_id, 0.35, "HTML 无独立图像，下载论文 PDF")
         proxy = (settings.arxiv_proxy or "").strip() or None
         r = httpx.get(
             pdf_url,
@@ -153,10 +165,6 @@ def extract(external_id: str, pdf_url: str, rec_id: str, job_id: str = "", title
         if job_id:
             tasks.set_progress(job_id, 0.35, "扫描 PDF 图像与图注")
         result = _extract_pdf(r.content, external_id, rec_id)
-        if not result.get("items"):
-            if job_id:
-                tasks.set_progress(job_id, 0.55, "PDF 无嵌入位图，回退提取 HTML 图像")
-            result = _extract_html(external_id, rec_id, title, abstract)
         result = _select_main_figures(result, title, abstract)
         _write_manifest(external_id, result)
         return result

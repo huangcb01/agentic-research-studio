@@ -70,13 +70,21 @@ const AGENT_PROVIDER = "opencode/newapi/qwen3.8-27b";
 
 function buildAgentPrompt(it: RadarItem, history: QaMsg[]): string {
   const sid = it.source_id ?? "";
+  const aid = extractArxivId(it);
+  const absUrl = aid ? `https://arxiv.org/abs/${aid}` : (it.url ?? "");
+  const htmlUrl = aid ? `https://arxiv.org/html/${aid}` : "";
+  const pdfUrl = it.pdf_url ?? (aid ? `https://arxiv.org/pdf/${aid}` : "");
   const lines = [
     "你是论文深读问答助手。用户正在「论文雷达」评估下面这篇论文是否值得入库细读，现在开这个会话向你深度追问（多轮对话，「它的方法」「这个模型」等指代本文）。",
     "",
     "## 论文信息",
     `TITLE: ${it.title ?? ""}`,
     `AUTHORS: ${it.authors ?? ""}`,
-    `ARXIV_ID: ${extractArxivId(it)}`,
+    `ARXIV_ID: ${aid}`,
+    `ABSTRACT_PAGE: ${absUrl}`,
+    `HTML: ${htmlUrl}`,
+    `PDF: ${pdfUrl}`,
+    "阅读优先级：先用 HTML 阅读正文和图注；需要确认版式、公式或下载原文时使用 PDF；abstract 页面用于核对元数据和引用。",
     `INGESTED: ${sid ? `已入库（source_id=${sid}），全文已切段入库` : "未入库（只有标题与摘要）"}`,
     `ABSTRACT: ${(it.abstract ?? "").slice(0, 1200)}`,
     "",
@@ -149,6 +157,7 @@ function RadarItem({
   const [figuresOpen, setFiguresOpen] = useState(false);
   const [figureState, setFigureState] = useState<{ status: string; items?: FigureItem[]; error?: string } | null>(null);
   const [figureData, setFigureData] = useState<Record<string, string>>({});
+  const [figureWidth, setFigureWidth] = useState(0);
 
   const c = theme.colors;
   const done = item.ingested === "ready";
@@ -414,14 +423,20 @@ function RadarItem({
             <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>PDF 中未找到可提取的候选图。</Text>
           )}
           {!!figureState?.items?.length && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+            <View onLayout={(e) => setFigureWidth(Math.round(e.nativeEvent.layout.width))}>
+            <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}>
               {figureState.items.map((fig, i) => (
-                <View key={`${fig.filename}-${i}`} style={{ width: 260 }}>
+                <View key={`${fig.filename}-${i}`} style={{ width: figureWidth || 280, paddingRight: 8 }}>
                   {fig.filename && figureData[fig.filename] && (
                     <Image
                       source={{ uri: figureData[fig.filename] }}
                       resizeMode="contain"
-                      style={{ width: 260, height: 180, backgroundColor: c.surface2, borderRadius: 6 }}
+                      style={{
+                        width: figureWidth || 280,
+                        height: Math.max(180, Math.min(420, (figureWidth || 280) * ((fig.height || 3) / (fig.width || 4)))),
+                        backgroundColor: c.surface2,
+                        borderRadius: 6,
+                      }}
                     />
                   )}
                   <Text style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 4 }} numberOfLines={3}>
@@ -431,6 +446,7 @@ function RadarItem({
                 </View>
               ))}
             </ScrollView>
+            </View>
           )}
         </View>
       )}
