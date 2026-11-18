@@ -11,7 +11,7 @@ import {
 import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
-import { kbFeedback, kbIngest, kbJobs, kbQa, kbRadar } from "../shared/kb";
+import { kbFeedback, kbIngest, kbJobs, kbQa, kbRadar, kbWebBase } from "../shared/kb";
 import { KbMarkdown } from "./kb-markdown";
 import { card, chipBtn, chipText, inputStyle, muted, useKbApi } from "./kb-ui";
 
@@ -145,6 +145,7 @@ function RadarItem({
     void openExternalUrl(url);
   }
   const qaRpc = useRpc(kbQa);
+  const webBaseRpc = useRpc(kbWebBase);
   const api = useKbApi(repo);
   const toast = useToast();
   const paseo = usePaseo();
@@ -176,14 +177,16 @@ function RadarItem({
     }) as const;
   const btnText = (color: string) => ({ color, fontSize: 14, fontWeight: "600" as const });
 
-  function openFigure(fig: FigureItem) {
+  async function openFigure(fig: FigureItem) {
     const uri = fig.filename ? figureData[fig.filename] : "";
     const browser = navigation?.openBrowser;
     if (!uri || !browser) return;
     const caption = (fig.caption || "论文图").replace(/[<&>"']/g, "");
     const html = `<!doctype html><meta charset="utf-8"><title>${caption}</title><style>body{margin:0;padding:24px;background:#fff;color:#222;font-family:system-ui,sans-serif}img{display:block;max-width:100%;height:auto;margin:0 auto 16px}p{max-width:1000px;margin:0 auto;line-height:1.5}</style><img src="${uri}"/><p>${caption}</p>`;
     try {
-      browser({ url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}`, workspaceId });
+      const { base } = await webBaseRpc({ repo });
+      const imageUrl = fig.url ? `${base}${fig.url}` : `${base}/api/digest/${encodeURIComponent(item.id)}/figures/file/${encodeURIComponent(fig.filename as string)}`;
+      browser({ url: imageUrl, workspaceId });
     } catch {
       toast.show("无法在当前主窗口打开图片", { variant: "error" });
     }
