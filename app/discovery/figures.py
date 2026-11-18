@@ -25,7 +25,7 @@ log = logging.getLogger("kb.figures")
 _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
-_EXTRACTOR_VERSION = "html-first-v8"
+_EXTRACTOR_VERSION = "html-first-v16"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -276,7 +276,10 @@ def _extract_html(external_id: str, rec_id: str, title: str, abstract: str) -> d
             caption = " ".join(caption.split())[:500]
             filename = f"html-svg-{svg_index}.png"
             try:
-                _render_svg(match.group(0), out_dir / filename)
+                try:
+                    _render_html_figure(r.text, block, out_dir / filename, html_url)
+                except Exception:
+                    _render_svg(match.group(0), out_dir / filename)
                 from PIL import Image
 
                 with Image.open(out_dir / filename) as image:
@@ -327,6 +330,66 @@ def _render_svg(svg: str, output: Path) -> None:
     doc.close()
 
 
+def _render_html_figure(document: str, figure_html: str, output: Path, base_url: str) -> None:
+    """用 Windows Edge 渲染带 arXiv CSS 的完整 figure 块。"""
+    edge = "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+    if not Path(edge).is_file():
+        raise RuntimeError("Windows Edge not found")
+    styles = "\n".join(re.findall(r"<style\b[^>]*>[\s\S]*?</style>", document, flags=re.IGNORECASE))
+    proxy = (settings.arxiv_proxy or "").strip() or None
+    for href in re.findall(r'<link\b[^>]*rel=["\']stylesheet["\'][^>]*href=["\']([^"\']+)', document, flags=re.IGNORECASE):
+        try:
+            css_url = urljoin(base_url, href)
+            css = httpx.get(css_url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=30,
+                             follow_redirects=True, proxy=proxy, trust_env=not bool(proxy))
+            if css.is_success:
+                styles += "\n<style>" + css.text + "</style>"
+                for imported in re.findall(r"@import\s+(?:url\()?['\"]([^'\"]+)", css.text, flags=re.IGNORECASE):
+                    try:
+                        imported_url = urljoin(css_url, imported)
+                        nested = httpx.get(imported_url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=30,
+                                            follow_redirects=True, proxy=proxy, trust_env=not bool(proxy))
+                        if nested.is_success:
+                            styles += "\n<style>" + nested.text + "</style>"
+                    except Exception as nested_error:
+                        log.debug("nested HTML figure CSS skipped: %s", nested_error)
+        except Exception as e:
+            log.debug("HTML figure CSS fetch skipped: %s", e)
+    html_path = output.with_suffix(".html")
+    html_path.write_text(
+        "<!doctype html><meta charset='utf-8'><style>html,body{margin:0;padding:0;background:white;"
+        "color-scheme:light!important}:root{--main-width:52rem;--svg-text-size:1rem;"
+        "--text-font-family:Arial,sans-serif;--ltx-fo-line-height:1.2}"
+        "figure{margin:0!important}.ltx_caption{display:none!important}"
+        "svg foreignObject>.ltx_foreignobject_container{width:100%!important;height:100%!important;"
+        "display:flex!important;align-items:flex-start!important}"
+        "svg foreignObject>.ltx_foreignobject_container>.ltx_foreignobject_content{display:block!important;"
+        "line-height:1.2!important;white-space:normal!important;overflow-wrap:anywhere!important}"
+        ".ltx_foreignobject_container,.ltx_foreignobject_content{color:inherit!important;"
+        "background:transparent!important} .ltx_foreignobject_container *,"
+        ".ltx_foreignobject_content *{color:#fff!important;-webkit-text-fill-color:#fff!important}</style>"
+        f"{styles}<body>{figure_html}</body>",
+        encoding="utf-8",
+    )
+
+    def win_path(path: Path) -> str:
+        s = path.resolve().as_posix()
+        if s.startswith("/mnt/") and len(s) > 6:
+            return f"{s[5].upper()}:{s[6:]}".replace("/", "\\")
+        return s
+
+    try:
+        subprocess.run(
+            [edge, "--headless", "--disable-gpu", "--disable-features=WebContentsForceDark", "--no-sandbox", "--hide-scrollbars",
+             "--window-size=1600,1200", f"--screenshot={win_path(output)}", f"file:///{win_path(html_path)}"],
+            check=True, timeout=45, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if not output.is_file() or output.stat().st_size == 0:
+            raise RuntimeError("Edge produced no screenshot")
+    finally:
+        html_path.unlink(missing_ok=True)
+
+
 def _convert_svg_foreign_objects(svg: str) -> str:
     """把 arXiv LaTeXML 的 foreignObject 文本转成普通 SVG text。
 
@@ -352,7 +415,31 @@ def _convert_svg_foreign_objects(svg: str) -> str:
             attrs_out.append(f'font-size="{font.group(1).strip()}"')
         if color:
             attrs_out.append(f'fill="{color.group(1).strip()}"')
-        return f'<text {" ".join(attrs_out)}>{html_lib.escape(text)}</text>'
+        width_match = re.search(r'width="([0-9.]+)', attrs)
+        width = float(width_match.group(1)) if width_match else 240.0
+        font_match = re.search(r"([0-9.]+)", font.group(1) if font else "10")
+        font_size = float(font_match.group(1)) if font_match else 10.0
+        max_chars = max(6, int(width / max(1.0, font_size * 0.55)))
+        words = text.split()
+        lines: list[str] = []
+        line = ""
+        for word in words:
+            # 长公式/标识符也要切开，避免单个 token 撑出 foreignObject 宽度。
+            chunks = [word[i : i + max_chars] for i in range(0, len(word), max_chars)] or [word]
+            for chunk in chunks:
+                if line and len(line) + 1 + len(chunk) > max_chars:
+                    lines.append(line)
+                    line = ""
+                line += (" " if line else "") + chunk
+        if line:
+            lines.append(line)
+        flipped = "matrix(1 0 0 -1" in (transform.group(1) if transform else "")
+        dy = "-1.2em" if flipped else "1.2em"
+        tspans = "".join(
+            f'<tspan x="0" dy="{0 if i == 0 else dy}">{html_lib.escape(value)}</tspan>'
+            for i, value in enumerate(lines)
+        )
+        return f'<text {" ".join(attrs_out)}>{tspans}</text>'
 
     converted = pattern.sub(repl, svg)
     m = re.search(r'viewBox="[^"]*\s([0-9.]+)[ \t]+([0-9.]+)"', converted)
