@@ -388,7 +388,12 @@ function RadarItem({
           onPress={() => {
             const next = !figuresOpen;
             setFiguresOpen(next);
-            if (next && !figureState) void loadFigures();
+            if (next) {
+              // 每次重新展开都重新读取服务端状态，避免保留上一次卡住的 processing。
+              setFigureState(null);
+              setFigureData({});
+              void loadFigures();
+            }
           }}
           style={btn(false)}
         >
