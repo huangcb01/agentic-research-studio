@@ -158,6 +158,7 @@ function RadarItem({
   const [figureState, setFigureState] = useState<{ status: string; items?: FigureItem[]; error?: string } | null>(null);
   const [figureData, setFigureData] = useState<Record<string, string>>({});
   const [figureWidth, setFigureWidth] = useState(0);
+  const [figureIndex, setFigureIndex] = useState(0);
 
   const c = theme.colors;
   const done = item.ingested === "ready";
@@ -228,6 +229,10 @@ function RadarItem({
       stopped = true;
     };
   }, [figuresOpen, figureState?.status, figureState?.items, api, item.id]);
+
+  useEffect(() => {
+    setFigureIndex(0);
+  }, [item.id, figureState?.status]);
 
   async function toggleAsk() {
     const next = !expanded;
@@ -424,7 +429,26 @@ function RadarItem({
           )}
           {!!figureState?.items?.length && (
             <View onLayout={(e) => setFigureWidth(Math.round(e.nativeEvent.layout.width))}>
-            <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}>
+            <ScrollView
+              horizontal
+              pagingEnabled
+              showsHorizontalScrollIndicator={false}
+              style={{
+                height: Math.max(
+                  230,
+                  Math.min(
+                    480,
+                    (figureWidth || 280) *
+                      (((figureState.items?.[figureIndex]?.height || 3) / (figureState.items?.[figureIndex]?.width || 4))) +
+                      60,
+                  ),
+                ),
+              }}
+              onMomentumScrollEnd={(e) => {
+                const width = figureWidth || 280;
+                setFigureIndex(Math.max(0, Math.min((figureState.items?.length ?? 1) - 1, Math.round(e.nativeEvent.contentOffset.x / width))));
+              }}
+            >
               {figureState.items.map((fig, i) => (
                 <View key={`${fig.filename}-${i}`} style={{ width: figureWidth || 280, paddingRight: 8 }}>
                   {fig.filename && figureData[fig.filename] && (
