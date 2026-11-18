@@ -25,7 +25,7 @@ log = logging.getLogger("kb.figures")
 _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
-_EXTRACTOR_VERSION = "html-first-v27"
+_EXTRACTOR_VERSION = "html-first-v29"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -333,6 +333,13 @@ def _render_svg(svg: str, output: Path) -> None:
 
 def _render_html_figure(document: str, figure_html: str, output: Path, base_url: str) -> None:
     """用 Windows Edge 渲染带 arXiv CSS 的完整 figure 块。"""
+    svg_match = re.search(r"<svg\b[\s\S]*?</svg>", figure_html, flags=re.IGNORECASE)
+    if svg_match:
+        # SVG foreignObject 在 Edge 的系统主题/父级 CSS 下容易变成深色或错位。
+        # 直接按原始 foreignObject 框宽/高转成普通 SVG text，输出稳定的 PNG。
+        _render_svg(svg_match.group(0), output)
+        _trim_white_border(output)
+        return
     edge = "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
     if not Path(edge).is_file():
         raise RuntimeError("Windows Edge not found")
@@ -341,21 +348,21 @@ def _render_html_figure(document: str, figure_html: str, output: Path, base_url:
     styles = "\n".join(re.findall(r"<style\b[^>]*>[\s\S]*?</style>", document, flags=re.IGNORECASE))
     proxy = (settings.arxiv_proxy or "").strip() or None
     for href in re.findall(r'<link\b[^>]*rel=["\']stylesheet["\'][^>]*href=["\']([^"\']+)', document, flags=re.IGNORECASE):
-        if any(skip in href for skip in ("typekit.net", "design-system", "/fonts.css")):
+        if any(skip in href for skip in ("typekit.net", "design-system-components")):
             continue
         try:
             css_url = urljoin(base_url, href)
             css = httpx.get(css_url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=30,
                              follow_redirects=True, proxy=proxy, trust_env=not bool(proxy))
             if css.is_success:
-                styles += "\n<style>" + css.text + "</style>"
+                styles += "\n<style>" + _absolutize_css(css.text, css_url) + "</style>"
                 for imported in re.findall(r"@import\s+(?:url\()?['\"]([^'\"]+)", css.text, flags=re.IGNORECASE):
                     try:
                         imported_url = urljoin(css_url, imported)
                         nested = httpx.get(imported_url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=30,
                                             follow_redirects=True, proxy=proxy, trust_env=not bool(proxy))
                         if nested.is_success:
-                            styles += "\n<style>" + nested.text + "</style>"
+                            styles += "\n<style>" + _absolutize_css(nested.text, imported_url) + "</style>"
                     except Exception as nested_error:
                         log.debug("nested HTML figure CSS skipped: %s", nested_error)
         except Exception as e:
@@ -455,6 +462,18 @@ def _render_full_html_figure(edge: str, document: str, figure_html: str, output:
     return False
 
 
+def _absolutize_css(css: str, base_url: str) -> str:
+    """把外部 CSS 的相对字体/资源 URL 改成绝对地址。"""
+    def repl(match: re.Match[str]) -> str:
+        quote = match.group(1) or ""
+        value = match.group(2).strip()
+        if value.startswith(("data:", "http://", "https://", "#")):
+            return match.group(0)
+        return f"url({quote}{urljoin(base_url, value)}{quote})"
+
+    return re.sub(r"url\(\s*(['\"]?)([^)'\"]+)\1\s*\)", repl, css)
+
+
 def _convert_svg_foreign_objects(svg: str) -> str:
     """把 arXiv LaTeXML 的 foreignObject 文本转成普通 SVG text。
 
@@ -482,6 +501,8 @@ def _convert_svg_foreign_objects(svg: str) -> str:
             attrs_out.append(f'fill="{color.group(1).strip()}"')
         width_match = re.search(r'width="([0-9.]+)', attrs)
         width = float(width_match.group(1)) if width_match else 240.0
+        height_match = re.search(r'height="([0-9.]+)', attrs)
+        height = float(height_match.group(1)) if height_match else 24.0
         font_match = re.search(r"([0-9.]+)", font.group(1) if font else "10")
         font_size = float(font_match.group(1)) if font_match else 10.0
         max_chars = max(6, int(width / max(1.0, font_size * 0.55)))
@@ -498,8 +519,12 @@ def _convert_svg_foreign_objects(svg: str) -> str:
                 line += (" " if line else "") + chunk
         if line:
             lines.append(line)
-        flipped = "matrix(1 0 0 -1" in (transform.group(1) if transform else "")
-        dy = "-1.2em" if flipped else "1.2em"
+        max_lines = max(1, int(height / max(1.0, font_size * 1.2)))
+        if len(lines) > max_lines:
+            lines = lines[:max_lines]
+            if lines:
+                lines[-1] = lines[-1][: max(1, max_chars - 1)] + "…"
+        dy = "1.2em"
         tspans = "".join(
             f'<tspan x="0" dy="{0 if i == 0 else dy}">{html_lib.escape(value)}</tspan>'
             for i, value in enumerate(lines)
