@@ -22,7 +22,7 @@ log = logging.getLogger("kb.figures")
 _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
-_EXTRACTOR_VERSION = "html-first-v4"
+_EXTRACTOR_VERSION = "html-first-v5"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -247,8 +247,15 @@ def _extract_html(external_id: str, rec_id: str, title: str, abstract: str) -> d
                 ext = "png"
             filename = f"html-{i}.{ext}"
             (out_dir / filename).write_bytes(ir.content)
+            try:
+                import fitz
+
+                pix = fitz.Pixmap(str(out_dir / filename))
+                width, height = pix.width, pix.height
+            except Exception:
+                width = height = 0
             items.append({"kind": "html_image", "page": 0, "caption": fig.get("caption") or fig.get("alt") or "",
-                          "filename": filename, "source_url": image_url})
+                          "filename": filename, "source_url": image_url, "width": width, "height": height})
         except Exception as e:
             log.debug("skip HTML figure %s: %s", image_url, e)
     return {"status": "ready", "rec_id": rec_id, "source": "arxiv-html", "items": items}
@@ -334,8 +341,8 @@ def preview_data_url(path: Path) -> str:
     pix = fitz.Pixmap(str(path))
     if pix.alpha:
         pix = fitz.Pixmap(fitz.csRGB, pix)
-    if pix.width > 320:
-        scale = 320 / pix.width
-        pix = fitz.Pixmap(pix, 320, max(1, int(pix.height * scale)))
-    raw = pix.tobytes("jpeg", jpg_quality=50)
+    if pix.width > 800:
+        scale = 800 / pix.width
+        pix = fitz.Pixmap(pix, 800, max(1, int(pix.height * scale)))
+    raw = pix.tobytes("jpeg", jpg_quality=70)
     return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
