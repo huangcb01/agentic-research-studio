@@ -25,7 +25,7 @@ log = logging.getLogger("kb.figures")
 _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
-_EXTRACTOR_VERSION = "html-first-v16"
+_EXTRACTOR_VERSION = "html-first-v17"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -317,6 +317,7 @@ def _render_svg(svg: str, output: Path) -> None:
                 check=True, timeout=45, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             if output.is_file() and output.stat().st_size > 0:
+                _trim_white_border(output)
                 return
         except (OSError, subprocess.SubprocessError) as e:
             log.debug("Chromium SVG render unavailable: %s", e)
@@ -386,6 +387,7 @@ def _render_html_figure(document: str, figure_html: str, output: Path, base_url:
         )
         if not output.is_file() or output.stat().st_size == 0:
             raise RuntimeError("Edge produced no screenshot")
+        _trim_white_border(output)
     finally:
         html_path.unlink(missing_ok=True)
 
