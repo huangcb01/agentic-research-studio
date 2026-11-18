@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import base64
+import html as html_lib
 import json
 import logging
 import re
+import shutil
+import subprocess
 import time
 from html.parser import HTMLParser
 from pathlib import Path
@@ -22,7 +25,7 @@ log = logging.getLogger("kb.figures")
 _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
-_EXTRACTOR_VERSION = "html-first-v7"
+_EXTRACTOR_VERSION = "html-first-v8"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -273,18 +276,89 @@ def _extract_html(external_id: str, rec_id: str, title: str, abstract: str) -> d
             caption = " ".join(caption.split())[:500]
             filename = f"html-svg-{svg_index}.png"
             try:
-                import fitz
+                _render_svg(match.group(0), out_dir / filename)
+                from PIL import Image
 
-                doc = fitz.open(stream=match.group(0).encode(), filetype="svg")
-                pix = doc[0].get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
-                pix.save(str(out_dir / filename))
-                doc.close()
+                with Image.open(out_dir / filename) as image:
+                    width, height = image.width, image.height
                 items.append({"kind": "html_svg", "page": 0, "caption": caption, "filename": filename,
-                              "width": pix.width, "height": pix.height})
+                              "width": width, "height": height})
                 svg_index += 1
             except Exception as e:
                 log.debug("skip HTML SVG figure: %s", e)
     return {"status": "ready", "rec_id": rec_id, "source": "arxiv-html", "items": items}
+
+
+def _render_svg(svg: str, output: Path) -> None:
+    """用 Chromium 渲染 SVG foreignObject 文本；无浏览器时回退 PyMuPDF。"""
+    svg = _convert_svg_foreign_objects(svg)
+    chrome = shutil.which("chromium") or shutil.which("google-chrome") or "/home/oneway/.cache/ms-playwright/chromium-1254/chrome-linux64/chrome"
+    if Path(chrome).is_file():
+        import re as _re
+
+        m = _re.search(r"viewBox=\"[^\"]*\s([0-9.]+)[ \t]+([0-9.]+)\"", svg)
+        w0, h0 = (float(m.group(1)), float(m.group(2))) if m else (1200.0, 800.0)
+        width = min(1600, max(600, int(w0)))
+        height = min(3200, max(400, int(width * h0 / max(w0, 1))))
+        html_path = output.with_suffix(".html")
+        html_doc = (
+            "<!doctype html><meta charset='utf-8'>"
+            "<style>html,body{margin:0;padding:0;background:white;overflow:hidden}"
+            f"svg{{display:block;width:100%;height:100%}}</style>{svg}"
+        )
+        html_path.write_text(html_doc, encoding="utf-8")
+        try:
+            subprocess.run(
+                [chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+                 f"--window-size={width},{height}", f"--screenshot={output}", html_path.as_uri()],
+                check=True, timeout=45, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            if output.is_file() and output.stat().st_size > 0:
+                return
+        except (OSError, subprocess.SubprocessError) as e:
+            log.debug("Chromium SVG render unavailable: %s", e)
+        finally:
+            html_path.unlink(missing_ok=True)
+    import fitz
+
+    doc = fitz.open(stream=svg.encode(), filetype="svg")
+    pix = doc[0].get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+    pix.save(str(output))
+    doc.close()
+
+
+def _convert_svg_foreign_objects(svg: str) -> str:
+    """把 arXiv LaTeXML 的 foreignObject 文本转成普通 SVG text。
+
+    PyMuPDF/CairoSVG 不支持 foreignObject，直接渲染会只剩方框和连线；浏览器支持，
+    但当前 WSL 没有可用的 Chromium 运行库，因此先做一个保守的文本降级。
+    """
+    pattern = re.compile(r"<foreignObject\b([^>]*)>([\s\S]*?)</foreignObject>", re.IGNORECASE)
+
+    def repl(match: re.Match[str]) -> str:
+        attrs, body = match.group(1), match.group(2)
+        text = html_lib.unescape(re.sub(r"<[^>]+>", " ", body))
+        text = " ".join(text.split())
+        if not text:
+            return ""
+        transform = re.search(r'transform="([^"]+)"', attrs)
+        style = re.search(r'style="([^"]+)"', attrs)
+        font = re.search(r"font-size\s*:\s*([^;]+)", style.group(1) if style else "")
+        color = re.search(r"--ltx-fg-color\s*:\s*([^;]+)", body)
+        attrs_out = []
+        if transform:
+            attrs_out.append(f'transform="{transform.group(1)}"')
+        if font:
+            attrs_out.append(f'font-size="{font.group(1).strip()}"')
+        if color:
+            attrs_out.append(f'fill="{color.group(1).strip()}"')
+        return f'<text {" ".join(attrs_out)}>{html_lib.escape(text)}</text>'
+
+    converted = pattern.sub(repl, svg)
+    m = re.search(r'viewBox="[^"]*\s([0-9.]+)[ \t]+([0-9.]+)"', converted)
+    if m:
+        converted = converted.replace(">", f'><rect width="{m.group(1)}" height="{m.group(2)}" fill="white"/>', 1)
+    return converted
 
 
 def _trim_white_border(path: Path) -> None:
