@@ -22,6 +22,7 @@ log = logging.getLogger("kb.figures")
 _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
+_EXTRACTOR_VERSION = "html-first-v4"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -85,7 +86,7 @@ def _read_manifest(external_id: str) -> dict | None:
 
 def status(external_id: str, rec_id: str) -> dict:
     manifest = _read_manifest(external_id)
-    if manifest and (manifest.get("status") != "ready" or manifest.get("items")):
+    if manifest and manifest.get("extractor") == _EXTRACTOR_VERSION and (manifest.get("status") != "ready" or manifest.get("items")):
         return {**manifest, "rec_id": rec_id}
     lock = _lock_path(external_id)
     if lock.exists():
@@ -131,7 +132,7 @@ def extract(external_id: str, pdf_url: str, rec_id: str, job_id: str = "", title
     from app.core import tasks
 
     cached = _read_manifest(external_id)
-    if cached and (cached.get("status") != "ready" or cached.get("items")):
+    if cached and cached.get("extractor") == _EXTRACTOR_VERSION and (cached.get("status") != "ready" or cached.get("items")):
         return cached
     if not _take_lock(external_id):
         return {"status": "processing", "rec_id": rec_id}
@@ -145,7 +146,8 @@ def extract(external_id: str, pdf_url: str, rec_id: str, job_id: str = "", title
             result = {"status": "ready", "rec_id": rec_id, "items": []}
         # HTML 能提供独立 figure/img 资源时，避免下载和扫描 PDF。
         if result.get("items"):
-            result = _select_main_figures(result, title, abstract)
+            result = _heuristic_select(result)
+            result["extractor"] = _EXTRACTOR_VERSION
             _write_manifest(external_id, result)
             return result
         if job_id:
@@ -165,7 +167,8 @@ def extract(external_id: str, pdf_url: str, rec_id: str, job_id: str = "", title
         if job_id:
             tasks.set_progress(job_id, 0.35, "扫描 PDF 图像与图注")
         result = _extract_pdf(r.content, external_id, rec_id)
-        result = _select_main_figures(result, title, abstract)
+        result = _heuristic_select(result)
+        result["extractor"] = _EXTRACTOR_VERSION
         _write_manifest(external_id, result)
         return result
     except Exception as e:
@@ -260,7 +263,7 @@ def _select_main_figures(result: dict, title: str, abstract: str) -> dict:
         response = llm.get_cheap().chat(
             [{"role": "system", "content": FIGURE_SELECT_SYS},
              {"role": "user", "content": f"TITLE: {title}\nABSTRACT: {abstract[:1800]}\nCANDIDATES:\n" + "\n".join(lines)}],
-            temperature=0.0, max_tokens=500,
+            temperature=0.0, max_tokens=2048,
         )
         data = util.jloads(response.content or "{}", {})
         main = {int(x) for x in data.get("main", []) if str(x).isdigit()}
@@ -272,6 +275,45 @@ def _select_main_figures(result: dict, title: str, abstract: str) -> dict:
         result["figure_reason"] = str(data.get("reason") or "")[:300]
     except Exception as e:
         log.debug("figure main selection degraded: %s", e)
+    return result
+
+
+def _heuristic_select(result: dict) -> dict:
+    """先给出即时排序，避免等待 reasoning 模型阻塞图片展示。"""
+    items = result.get("items", [])
+    scored: list[tuple[int, int, dict]] = []
+    for i, item in enumerate(items):
+        caption = str(item.get("caption") or "").lower()
+        score = 0
+        if re.search(r"(?:figure|fig\.?|图)\s*1\b", caption):
+            score += 8
+        if any(w in caption for w in ("overview", "architecture", "pipeline", "method", "framework", "model")):
+            score += 5
+        if any(w in caption for w in ("attention", "qualitative", "ablation", "result", "benchmark")):
+            score -= 1
+        scored.append((score, -i, item))
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    best_score = scored[0][0] if scored else 0
+    main = {id(item) for score, _, item in scored if score >= max(3, best_score - 2)}
+    if not main and scored:
+        main = {id(scored[0][2])}
+    if len(main) > 3:
+        main = {id(item) for _, _, item in scored[:3]}
+    method = {id(item) for score, _, item in scored if score >= 5}
+    for item in items:
+        item["main"] = id(item) in main
+        item["method"] = id(item) in method
+    result["items"] = [x[2] for x in scored]
+    result["figure_reason"] = "先按图号、overview/architecture/pipeline/method 等图注规则排序；LLM 判断在后台补充。"
+    return result
+
+
+def select_main(external_id: str, rec_id: str, title: str, abstract: str) -> dict:
+    """后台 LLM 复核主图标记并更新 manifest。"""
+    result = _read_manifest(external_id) or {"status": "ready", "rec_id": rec_id, "items": []}
+    result = _select_main_figures(result, title, abstract)
+    result["extractor"] = _EXTRACTOR_VERSION
+    _write_manifest(external_id, result)
     return result
 
 

@@ -25,8 +25,11 @@ def main() -> None:
         )
         if not row:
             raise ValueError("recommendation not found")
-        return figures.extract(row["external_id"], row["pdf_url"], row["id"], job_id=job_id,
-                               title=row["title"], abstract=row["abstract"])
+        result = figures.extract(row["external_id"], row["pdf_url"], row["id"], job_id=job_id,
+                                 title=row["title"], abstract=row["abstract"])
+        if result.get("items"):
+            base.launch("radar-figure-select", "--rec-id", row["id"], agent="radar-figure-select")
+        return result
 
     base.run_job(args.job_id, run)
 
