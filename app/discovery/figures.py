@@ -23,9 +23,10 @@ from app.core import llm, paths, util
 log = logging.getLogger("kb.figures")
 
 _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
+_CAPTION_NUM_RE = re.compile(r"(?i)^\s*(?:figure|fig\.?|图)\s*(\d+)[.:：]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
-_EXTRACTOR_VERSION = "html-first-v29"
+_EXTRACTOR_VERSION = "html-first-v32"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -171,6 +172,8 @@ def extract(external_id: str, pdf_url: str, rec_id: str, job_id: str = "", title
         if job_id:
             tasks.set_progress(job_id, 0.35, "扫描 PDF 图像与图注")
         result = _extract_pdf(r.content, external_id, rec_id)
+        if not result.get("items"):
+            result = _extract_pdf_caption_pages(r.content, external_id, rec_id)
         result = _heuristic_select(result)
         result["extractor"] = _EXTRACTOR_VERSION
         _write_manifest(external_id, result)
@@ -224,6 +227,36 @@ def _extract_pdf(data: bytes, external_id: str, rec_id: str) -> dict:
     return {"status": "ready", "rec_id": rec_id, "items": items}
 
 
+def _extract_pdf_caption_pages(data: bytes, external_id: str, rec_id: str) -> dict:
+    """矢量图没有嵌入位图时，按 PDF 图注定位并裁剪图所在区域。"""
+    import fitz
+
+    out_dir = _dir(external_id)
+    doc = fitz.open(stream=data, filetype="pdf")
+    items: list[dict] = []
+    try:
+        for pno, page in enumerate(doc):
+            blocks = page.get_text("blocks")
+            for block in blocks:
+                text = " ".join((block[4] or "").split())
+                match = _CAPTION_NUM_RE.match(text)
+                if not match or len(items) >= _MAX_ITEMS:
+                    continue
+                number = int(match.group(1))
+                y0, y1 = float(block[1]), float(block[3])
+                # 图注通常紧邻图下方；向上取一段版面，保留完整矢量图并裁掉页脚。
+                top = max(0.0, y0 - min(520.0, page.rect.height * 0.72))
+                clip = fitz.Rect(0, top, page.rect.width, min(page.rect.height, y1 + 8))
+                pix = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), clip=clip, alpha=False)
+                filename = f"pdf-fig-{number}-{pno + 1}.png"
+                pix.save(str(out_dir / filename))
+                items.append({"kind": "pdf_crop", "page": pno + 1, "caption": text,
+                              "filename": filename, "width": pix.width, "height": pix.height})
+    finally:
+        doc.close()
+    return {"status": "ready", "rec_id": rec_id, "source": "arxiv-pdf", "items": items}
+
+
 def _extract_html(external_id: str, rec_id: str, title: str, abstract: str) -> dict:
     """从 arXiv HTML 的 figure/img 资源提取矢量图和 HTML 生成图。"""
     html_url = f"https://arxiv.org/html/{external_id}"
@@ -263,32 +296,6 @@ def _extract_html(external_id: str, rec_id: str, title: str, abstract: str) -> d
                           "filename": filename, "source_url": image_url, "width": width, "height": height})
         except Exception as e:
             log.debug("skip HTML figure %s: %s", image_url, e)
-    # arXiv HTML 也常把方法图直接内嵌为 SVG；把 SVG 渲染成 PNG 后统一展示。
-    if len(items) < _MAX_ITEMS:
-        blocks = re.findall(r"<figure\b[\s\S]*?</figure>", r.text, flags=re.IGNORECASE)
-        svg_index = 0
-        for block in blocks:
-            match = re.search(r"<svg\b[\s\S]*?</svg>", block, flags=re.IGNORECASE)
-            if not match:
-                continue
-            caption_match = re.search(r"<figcaption\b[^>]*>([\s\S]*?)</figcaption>", block, flags=re.IGNORECASE)
-            caption = re.sub(r"<[^>]+>", " ", caption_match.group(1) if caption_match else "")
-            caption = " ".join(caption.split())[:500]
-            filename = f"html-svg-{svg_index}.png"
-            try:
-                try:
-                    _render_html_figure(r.text, block, out_dir / filename, html_url)
-                except Exception:
-                    _render_svg(match.group(0), out_dir / filename)
-                from PIL import Image
-
-                with Image.open(out_dir / filename) as image:
-                    width, height = image.width, image.height
-                items.append({"kind": "html_svg", "page": 0, "caption": caption, "filename": filename,
-                              "width": width, "height": height})
-                svg_index += 1
-            except Exception as e:
-                log.debug("skip HTML SVG figure: %s", e)
     return {"status": "ready", "rec_id": rec_id, "source": "arxiv-html", "items": items}
 
 
