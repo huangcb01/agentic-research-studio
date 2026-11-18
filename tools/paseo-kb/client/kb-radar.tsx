@@ -454,11 +454,11 @@ function RadarItem({
               style={{
                 height: Math.max(
                   230,
-                  Math.min(
-                    480,
+                    Math.min(
+                    540,
                     (figureWidth || 280) *
                       (((figureState.items?.[figureIndex]?.height || 3) / (figureState.items?.[figureIndex]?.width || 4))) +
-                      60,
+                      105,
                   ),
                 ),
               }}
@@ -483,13 +483,19 @@ function RadarItem({
                       />
                     </Pressable>
                   )}
-                  <Text style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 4 }} numberOfLines={3}>
-                    {fig.main ? "主图 · " : fig.method ? "方法图 · " : ""}
-                    {fig.caption || `${fig.kind === "page" ? "图注页" : "图像"} · 第 ${fig.page ?? "?"} 页`}
-                  </Text>
                 </View>
               ))}
             </ScrollView>
+            {(() => {
+              const current = figureState.items?.[figureIndex];
+              if (!current) return null;
+              return (
+                <Text style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 4 }} numberOfLines={3}>
+                  {current.main ? "主图 · " : current.method ? "方法图 · " : ""}
+                  {current.caption || `${current.kind === "page" ? "图注页" : "图像"} · 第 ${current.page ?? "?"} 页`}
+                </Text>
+              );
+            })()}
             </View>
           )}
         </View>
