@@ -22,6 +22,8 @@ interface RadarItem {
   published?: string;
   url?: string;
   preview_data_url?: string;
+  main?: boolean;
+  method?: boolean;
   pdf_url?: string;
   score?: number;
   status?: string;
@@ -423,6 +425,7 @@ function RadarItem({
                     />
                   )}
                   <Text style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 4 }} numberOfLines={3}>
+                    {fig.main ? "主图 · " : fig.method ? "方法图 · " : ""}
                     {fig.caption || `${fig.kind === "page" ? "图注页" : "图像"} · 第 ${fig.page ?? "?"} 页`}
                   </Text>
                 </View>

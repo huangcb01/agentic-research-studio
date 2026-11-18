@@ -7,18 +7,55 @@ import json
 import logging
 import re
 import time
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from app.agents.prompts import FIGURE_SELECT_SYS
 from app.config import settings
-from app.core import paths
+from app.core import llm, paths, util
 
 log = logging.getLogger("kb.figures")
 
 _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
+
+
+class _HtmlFigureParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.figures: list[dict] = []
+        self.current: dict | None = None
+        self.in_caption = False
+        self.caption: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attrs_d = dict(attrs)
+        if tag == "figure":
+            self.current = {"src": "", "caption": "", "alt": attrs_d.get("aria-label", "") or ""}
+        elif tag == "img" and self.current is not None and not self.current.get("src"):
+            self.current["src"] = attrs_d.get("src", "") or ""
+            self.current["alt"] = attrs_d.get("alt", "") or self.current.get("alt", "")
+        elif tag == "figcaption" and self.current is not None:
+            self.in_caption = True
+            self.caption = []
+
+    def handle_data(self, data: str) -> None:
+        if self.in_caption:
+            self.caption.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "figcaption":
+            self.in_caption = False
+            if self.current is not None:
+                self.current["caption"] = " ".join("".join(self.caption).split())[:500]
+        elif tag == "figure" and self.current is not None:
+            if self.current.get("src"):
+                self.figures.append(self.current)
+            self.current = None
 
 
 def _dir(external_id: str) -> Path:
@@ -48,7 +85,7 @@ def _read_manifest(external_id: str) -> dict | None:
 
 def status(external_id: str, rec_id: str) -> dict:
     manifest = _read_manifest(external_id)
-    if manifest:
+    if manifest and (manifest.get("status") != "ready" or manifest.get("items")):
         return {**manifest, "rec_id": rec_id}
     lock = _lock_path(external_id)
     if lock.exists():
@@ -89,12 +126,13 @@ def _release_lock(external_id: str) -> None:
     _lock_path(external_id).unlink(missing_ok=True)
 
 
-def extract(external_id: str, pdf_url: str, rec_id: str, job_id: str = "") -> dict:
+def extract(external_id: str, pdf_url: str, rec_id: str, job_id: str = "", title: str = "", abstract: str = "") -> dict:
     """下载并提取一篇论文的候选图；重复任务安全退出。"""
     from app.core import tasks
 
-    if _read_manifest(external_id):
-        return _read_manifest(external_id) or {"status": "ready", "rec_id": rec_id}
+    cached = _read_manifest(external_id)
+    if cached and (cached.get("status") != "ready" or cached.get("items")):
+        return cached
     if not _take_lock(external_id):
         return {"status": "processing", "rec_id": rec_id}
     try:
@@ -115,6 +153,11 @@ def extract(external_id: str, pdf_url: str, rec_id: str, job_id: str = "") -> di
         if job_id:
             tasks.set_progress(job_id, 0.35, "扫描 PDF 图像与图注")
         result = _extract_pdf(r.content, external_id, rec_id)
+        if not result.get("items"):
+            if job_id:
+                tasks.set_progress(job_id, 0.55, "PDF 无嵌入位图，回退提取 HTML 图像")
+            result = _extract_html(external_id, rec_id, title, abstract)
+        result = _select_main_figures(result, title, abstract)
         _write_manifest(external_id, result)
         return result
     except Exception as e:
@@ -164,6 +207,64 @@ def _extract_pdf(data: bytes, external_id: str, rec_id: str) -> dict:
     finally:
         doc.close()
     return {"status": "ready", "rec_id": rec_id, "items": items}
+
+
+def _extract_html(external_id: str, rec_id: str, title: str, abstract: str) -> dict:
+    """从 arXiv HTML 的 figure/img 资源提取矢量图和 HTML 生成图。"""
+    html_url = f"https://arxiv.org/html/{external_id}"
+    proxy = (settings.arxiv_proxy or "").strip() or None
+    r = httpx.get(html_url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=90,
+                  follow_redirects=True, proxy=proxy, trust_env=not bool(proxy))
+    r.raise_for_status()
+    parser = _HtmlFigureParser()
+    parser.feed(r.text)
+    out_dir = _dir(external_id)
+    items: list[dict] = []
+    seen: set[str] = set()
+    for i, fig in enumerate(parser.figures[:_MAX_ITEMS]):
+        src = str(fig.get("src") or "")
+        image_url = urljoin(html_url, src)
+        if not image_url or image_url in seen or not urlparse(image_url).netloc.endswith("arxiv.org"):
+            continue
+        seen.add(image_url)
+        try:
+            ir = httpx.get(image_url, headers={"User-Agent": settings.arxiv_user_agent}, timeout=60,
+                           follow_redirects=True, proxy=proxy, trust_env=not bool(proxy))
+            ir.raise_for_status()
+            ext = Path(urlparse(image_url).path).suffix.lower().lstrip(".") or "png"
+            if ext not in {"png", "jpg", "jpeg", "webp", "svg"}:
+                ext = "png"
+            filename = f"html-{i}.{ext}"
+            (out_dir / filename).write_bytes(ir.content)
+            items.append({"kind": "html_image", "page": 0, "caption": fig.get("caption") or fig.get("alt") or "",
+                          "filename": filename, "source_url": image_url})
+        except Exception as e:
+            log.debug("skip HTML figure %s: %s", image_url, e)
+    return {"status": "ready", "rec_id": rec_id, "source": "arxiv-html", "items": items}
+
+
+def _select_main_figures(result: dict, title: str, abstract: str) -> dict:
+    items = result.get("items", [])
+    if not items:
+        return result
+    lines = [f"{i}. {x.get('caption') or x.get('alt') or '(无图注)'}" for i, x in enumerate(items, 1)]
+    try:
+        response = llm.get_cheap().chat(
+            [{"role": "system", "content": FIGURE_SELECT_SYS},
+             {"role": "user", "content": f"TITLE: {title}\nABSTRACT: {abstract[:1800]}\nCANDIDATES:\n" + "\n".join(lines)}],
+            temperature=0.0, max_tokens=500,
+        )
+        data = util.jloads(response.content or "{}", {})
+        main = {int(x) for x in data.get("main", []) if str(x).isdigit()}
+        method = {int(x) for x in data.get("method", []) if str(x).isdigit()}
+        for i, item in enumerate(items, 1):
+            item["main"] = i in main
+            item["method"] = i in method
+        items.sort(key=lambda x: (not x.get("main", False), not x.get("method", False)))
+        result["figure_reason"] = str(data.get("reason") or "")[:300]
+    except Exception as e:
+        log.debug("figure main selection degraded: %s", e)
+    return result
 
 
 def file_path(external_id: str, filename: str) -> Path | None:

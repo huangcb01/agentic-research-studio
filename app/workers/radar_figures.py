@@ -20,12 +20,13 @@ def main() -> None:
         from app.discovery import figures
 
         row = db.one(
-            "SELECT r.id, p.external_id, p.pdf_url FROM recommendations r JOIN papers p ON p.id=r.paper_id WHERE r.id=?",
+            "SELECT r.id, p.external_id, p.pdf_url, p.title, p.abstract FROM recommendations r JOIN papers p ON p.id=r.paper_id WHERE r.id=?",
             (args.rec_id,),
         )
         if not row:
             raise ValueError("recommendation not found")
-        return figures.extract(row["external_id"], row["pdf_url"], row["id"], job_id=job_id)
+        return figures.extract(row["external_id"], row["pdf_url"], row["id"], job_id=job_id,
+                               title=row["title"], abstract=row["abstract"])
 
     base.run_job(args.job_id, run)
 
