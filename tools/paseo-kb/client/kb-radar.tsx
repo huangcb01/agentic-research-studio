@@ -451,6 +451,7 @@ function RadarItem({
               horizontal
               pagingEnabled
               showsHorizontalScrollIndicator={false}
+              scrollEventThrottle={16}
               style={{
                 height: Math.max(
                   230,
@@ -463,6 +464,10 @@ function RadarItem({
                 ),
               }}
               onMomentumScrollEnd={(e) => {
+                const width = figureWidth || 280;
+                setFigureIndex(Math.max(0, Math.min((figureState.items?.length ?? 1) - 1, Math.round(e.nativeEvent.contentOffset.x / width))));
+              }}
+              onScroll={(e) => {
                 const width = figureWidth || 280;
                 setFigureIndex(Math.max(0, Math.min((figureState.items?.length ?? 1) - 1, Math.round(e.nativeEvent.contentOffset.x / width))));
               }}

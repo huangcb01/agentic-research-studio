@@ -26,7 +26,7 @@ _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _CAPTION_NUM_RE = re.compile(r"(?i)^\s*(?:figure|fig\.?|图)\s*(\d+)[.:：]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
-_EXTRACTOR_VERSION = "html-first-v33"
+_EXTRACTOR_VERSION = "html-first-v34"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -244,11 +244,12 @@ def _extract_pdf_caption_pages(data: bytes, external_id: str, rec_id: str) -> di
                     continue
                 number = int(match.group(1))
                 y0 = float(block[1])
-                # 图注通常紧邻图下方；向上取一段版面，保留完整矢量图并裁掉页脚。
-                top = max(0.0, y0 - min(520.0, page.rect.height * 0.72))
-                # 图注本身由侧栏单独显示，图片裁剪停在图注上方，避免重复。
-                clip = fitz.Rect(0, top, page.rect.width, max(top + 1, y0 - 6))
-                pix = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), clip=clip, alpha=False)
+                # 用 PDF drawing 的连通区域定位图本身，避免把图上方的其他内容带进来。
+                clip = _pdf_figure_rect(page, y0)
+                if clip is None:
+                    top = max(0.0, y0 - min(520.0, page.rect.height * 0.72))
+                    clip = fitz.Rect(0, top, page.rect.width, max(top + 1, y0 - 6))
+                pix = page.get_pixmap(matrix=fitz.Matrix(3.0, 3.0), clip=clip, alpha=False)
                 filename = f"pdf-fig-{number}-{pno + 1}.png"
                 pix.save(str(out_dir / filename))
                 _trim_white_border(out_dir / filename)
@@ -264,6 +265,33 @@ def _extract_pdf_caption_pages(data: bytes, external_id: str, rec_id: str) -> di
     finally:
         doc.close()
     return {"status": "ready", "rec_id": rec_id, "source": "arxiv-pdf", "items": items}
+
+
+def _pdf_figure_rect(page, caption_y0: float):
+    """选取紧邻图注上方的 PDF 绘图连通区域。"""
+    import fitz
+
+    rects = [d.get("rect") for d in page.get_drawings() if d.get("rect") and d["rect"].y1 < caption_y0 - 3]
+    rects = [r for r in rects if r.y1 > max(0, caption_y0 - page.rect.height * 0.85)]
+    if not rects:
+        return None
+    groups: list[list] = []
+    for rect in rects:
+        placed = False
+        for group in groups:
+            box = group[0]
+            # 同一图的背景框、节点框和连线通常相交或相距很近。
+            near = not (rect.x0 > box.x1 + 12 or rect.x1 < box.x0 - 12 or rect.y0 > box.y1 + 18 or rect.y1 < box.y0 - 18)
+            if near:
+                group.append(rect)
+                group[0] = fitz.Rect(min(box.x0, rect.x0), min(box.y0, rect.y0), max(box.x1, rect.x1), max(box.y1, rect.y1))
+                placed = True
+                break
+        if not placed:
+            groups.append([rect])
+    groups.sort(key=lambda g: (g[0].y1, g[0].get_area()), reverse=True)
+    box = groups[0][0]
+    return fitz.Rect(max(0, box.x0 - 6), max(0, box.y0 - 6), min(page.rect.width, box.x1 + 6), min(caption_y0 - 6, box.y1 + 6))
 
 
 def _extract_html(external_id: str, rec_id: str, title: str, abstract: str) -> dict:
@@ -673,8 +701,8 @@ def preview_data_url(path: Path) -> str:
     pix = fitz.Pixmap(str(path))
     if pix.alpha:
         pix = fitz.Pixmap(fitz.csRGB, pix)
-    if pix.width > 800:
-        scale = 800 / pix.width
-        pix = fitz.Pixmap(pix, 800, max(1, int(pix.height * scale)))
-    raw = pix.tobytes("jpeg", jpg_quality=70)
+    if pix.width > 1600:
+        scale = 1600 / pix.width
+        pix = fitz.Pixmap(pix, 1600, max(1, int(pix.height * scale)))
+    raw = pix.tobytes("jpeg", jpg_quality=85)
     return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
