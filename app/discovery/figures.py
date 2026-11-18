@@ -22,7 +22,7 @@ log = logging.getLogger("kb.figures")
 _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
-_EXTRACTOR_VERSION = "html-first-v5"
+_EXTRACTOR_VERSION = "html-first-v6"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -247,6 +247,7 @@ def _extract_html(external_id: str, rec_id: str, title: str, abstract: str) -> d
                 ext = "png"
             filename = f"html-{i}.{ext}"
             (out_dir / filename).write_bytes(ir.content)
+            _trim_white_border(out_dir / filename)
             try:
                 import fitz
 
@@ -259,6 +260,28 @@ def _extract_html(external_id: str, rec_id: str, title: str, abstract: str) -> d
         except Exception as e:
             log.debug("skip HTML figure %s: %s", image_url, e)
     return {"status": "ready", "rec_id": rec_id, "source": "arxiv-html", "items": items}
+
+
+def _trim_white_border(path: Path) -> None:
+    """裁掉 HTML 图资源周围的纯白画布，减少侧栏中的无效留白。"""
+    try:
+        from PIL import Image, ImageChops
+
+        with Image.open(path) as img:
+            rgb = img.convert("RGB")
+            bg = Image.new("RGB", rgb.size, "white")
+            diff = ImageChops.difference(rgb, bg).convert("L")
+            mask = diff.point(lambda p: 255 if p > 10 else 0)
+            bbox = mask.getbbox()
+            if not bbox:
+                return
+            left, top, right, bottom = bbox
+            pad = 8
+            bbox = (max(0, left - pad), max(0, top - pad), min(rgb.width, right + pad), min(rgb.height, bottom + pad))
+            if bbox != (0, 0, rgb.width, rgb.height):
+                rgb.crop(bbox).save(path)
+    except Exception as e:
+        log.debug("white border trim skipped for %s: %s", path, e)
 
 
 def _select_main_figures(result: dict, title: str, abstract: str) -> dict:
