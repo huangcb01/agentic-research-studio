@@ -26,7 +26,7 @@ _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _CAPTION_NUM_RE = re.compile(r"(?i)^\s*(?:figure|fig\.?|图)\s*(\d+)[.:：]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
-_EXTRACTOR_VERSION = "html-first-v32"
+_EXTRACTOR_VERSION = "html-first-v33"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -243,15 +243,24 @@ def _extract_pdf_caption_pages(data: bytes, external_id: str, rec_id: str) -> di
                 if not match or len(items) >= _MAX_ITEMS:
                     continue
                 number = int(match.group(1))
-                y0, y1 = float(block[1]), float(block[3])
+                y0 = float(block[1])
                 # 图注通常紧邻图下方；向上取一段版面，保留完整矢量图并裁掉页脚。
                 top = max(0.0, y0 - min(520.0, page.rect.height * 0.72))
-                clip = fitz.Rect(0, top, page.rect.width, min(page.rect.height, y1 + 8))
+                # 图注本身由侧栏单独显示，图片裁剪停在图注上方，避免重复。
+                clip = fitz.Rect(0, top, page.rect.width, max(top + 1, y0 - 6))
                 pix = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), clip=clip, alpha=False)
                 filename = f"pdf-fig-{number}-{pno + 1}.png"
                 pix.save(str(out_dir / filename))
+                _trim_white_border(out_dir / filename)
+                try:
+                    from PIL import Image
+
+                    with Image.open(out_dir / filename) as trimmed:
+                        width, height = trimmed.width, trimmed.height
+                except Exception:
+                    width, height = pix.width, pix.height
                 items.append({"kind": "pdf_crop", "page": pno + 1, "caption": text,
-                              "filename": filename, "width": pix.width, "height": pix.height})
+                              "filename": filename, "width": width, "height": height})
     finally:
         doc.close()
     return {"status": "ready", "rec_id": rec_id, "source": "arxiv-pdf", "items": items}
