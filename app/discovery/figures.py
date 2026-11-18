@@ -22,7 +22,7 @@ log = logging.getLogger("kb.figures")
 _CAPTION_RE = re.compile(r"(?im)^\s*(?:figure|fig\.?|图)\s*\d+[.:：\s]")
 _MAX_ITEMS = 80
 _STALE_LOCK_SECONDS = 30 * 60
-_EXTRACTOR_VERSION = "html-first-v6"
+_EXTRACTOR_VERSION = "html-first-v7"
 
 
 class _HtmlFigureParser(HTMLParser):
@@ -87,6 +87,7 @@ def _read_manifest(external_id: str) -> dict | None:
 def status(external_id: str, rec_id: str) -> dict:
     manifest = _read_manifest(external_id)
     if manifest and manifest.get("extractor") == _EXTRACTOR_VERSION and (manifest.get("status") != "ready" or manifest.get("items")):
+        _force_primary_figure(manifest.get("items", []))
         return {**manifest, "rec_id": rec_id}
     lock = _lock_path(external_id)
     if lock.exists():
@@ -259,6 +260,30 @@ def _extract_html(external_id: str, rec_id: str, title: str, abstract: str) -> d
                           "filename": filename, "source_url": image_url, "width": width, "height": height})
         except Exception as e:
             log.debug("skip HTML figure %s: %s", image_url, e)
+    # arXiv HTML 也常把方法图直接内嵌为 SVG；把 SVG 渲染成 PNG 后统一展示。
+    if len(items) < _MAX_ITEMS:
+        blocks = re.findall(r"<figure\b[\s\S]*?</figure>", r.text, flags=re.IGNORECASE)
+        svg_index = 0
+        for block in blocks:
+            match = re.search(r"<svg\b[\s\S]*?</svg>", block, flags=re.IGNORECASE)
+            if not match:
+                continue
+            caption_match = re.search(r"<figcaption\b[^>]*>([\s\S]*?)</figcaption>", block, flags=re.IGNORECASE)
+            caption = re.sub(r"<[^>]+>", " ", caption_match.group(1) if caption_match else "")
+            caption = " ".join(caption.split())[:500]
+            filename = f"html-svg-{svg_index}.png"
+            try:
+                import fitz
+
+                doc = fitz.open(stream=match.group(0).encode(), filetype="svg")
+                pix = doc[0].get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+                pix.save(str(out_dir / filename))
+                doc.close()
+                items.append({"kind": "html_svg", "page": 0, "caption": caption, "filename": filename,
+                              "width": pix.width, "height": pix.height})
+                svg_index += 1
+            except Exception as e:
+                log.debug("skip HTML SVG figure: %s", e)
     return {"status": "ready", "rec_id": rec_id, "source": "arxiv-html", "items": items}
 
 
@@ -301,7 +326,7 @@ def _select_main_figures(result: dict, title: str, abstract: str) -> dict:
         for i, item in enumerate(items, 1):
             item["main"] = i in main
             item["method"] = i in method
-        items.sort(key=lambda x: (not x.get("main", False), not x.get("method", False)))
+        _force_primary_figure(items)
         result["figure_reason"] = str(data.get("reason") or "")[:300]
     except Exception as e:
         log.debug("figure main selection degraded: %s", e)
@@ -334,8 +359,25 @@ def _heuristic_select(result: dict) -> dict:
         item["main"] = id(item) in main
         item["method"] = id(item) in method
     result["items"] = [x[2] for x in scored]
+    _force_primary_figure(result["items"])
     result["figure_reason"] = "先按图号、overview/architecture/pipeline/method 等图注规则排序；LLM 判断在后台补充。"
     return result
+
+
+def _force_primary_figure(items: list[dict]) -> None:
+    """图一明确是 overview/pipeline/method 时，硬性保证它优先。"""
+    primary = None
+    for item in items:
+        caption = str(item.get("caption") or "").lower()
+        if re.search(r"(?:figure|fig\.?|图)\s*1\b", caption) and any(
+            word in caption for word in ("overview", "pipeline", "architecture", "method", "framework")
+        ):
+            primary = item
+            break
+    if primary is not None:
+        primary["main"] = True
+        primary["method"] = True
+    items.sort(key=lambda x: (not x.get("main", False), not x.get("method", False)))
 
 
 def select_main(external_id: str, rec_id: str, title: str, abstract: str) -> dict:
