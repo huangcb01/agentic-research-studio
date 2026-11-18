@@ -176,6 +176,19 @@ function RadarItem({
     }) as const;
   const btnText = (color: string) => ({ color, fontSize: 14, fontWeight: "600" as const });
 
+  function openFigure(fig: FigureItem) {
+    const uri = fig.filename ? figureData[fig.filename] : "";
+    const browser = navigation?.openBrowser;
+    if (!uri || !browser) return;
+    const caption = (fig.caption || "论文图").replace(/[<&>"']/g, "");
+    const html = `<!doctype html><meta charset="utf-8"><title>${caption}</title><style>body{margin:0;padding:24px;background:#fff;color:#222;font-family:system-ui,sans-serif}img{display:block;max-width:100%;height:auto;margin:0 auto 16px}p{max-width:1000px;margin:0 auto;line-height:1.5}</style><img src="${uri}"/><p>${caption}</p>`;
+    try {
+      browser({ url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}`, workspaceId });
+    } catch {
+      toast.show("无法在当前主窗口打开图片", { variant: "error" });
+    }
+  }
+
   async function loadFigures() {
     try {
       const data = (await api(`/api/digest/${encodeURIComponent(item.id)}/figures`)) as {
@@ -457,16 +470,18 @@ function RadarItem({
               {figureState.items.map((fig, i) => (
                 <View key={`${fig.filename}-${i}`} style={{ width: figureWidth || 280, paddingRight: 8 }}>
                   {fig.filename && figureData[fig.filename] && (
-                    <Image
-                      source={{ uri: figureData[fig.filename] }}
-                      resizeMode="contain"
-                      style={{
-                        width: figureWidth || 280,
-                        height: Math.max(180, Math.min(420, (figureWidth || 280) * ((fig.height || 3) / (fig.width || 4)))),
-                        backgroundColor: c.surface2,
-                        borderRadius: 6,
-                      }}
-                    />
+                    <Pressable accessibilityRole="button" onPress={() => openFigure(fig)}>
+                      <Image
+                        source={{ uri: figureData[fig.filename] }}
+                        resizeMode="contain"
+                        style={{
+                          width: figureWidth || 280,
+                          height: Math.max(180, Math.min(420, (figureWidth || 280) * ((fig.height || 3) / (fig.width || 4)))),
+                          backgroundColor: c.surface2,
+                          borderRadius: 6,
+                        }}
+                      />
+                    </Pressable>
                   )}
                   <Text style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 4 }} numberOfLines={3}>
                     {fig.main ? "主图 · " : fig.method ? "方法图 · " : ""}
