@@ -57,7 +57,7 @@ class Settings(BaseSettings):
     # 雷达候选池上限：不是最终推荐条数；最终条数由 digest_size 控制。
     arxiv_daily_limit: int = 200
     radar_figure_prefetch_limit: int = 8
-    radar_lookback_days: int = 2
+    radar_lookback_days: int = 5
     # arXiv 请求：可选显式 HTTP 代理（WSL 下例如 http://127.0.0.1:7897）。
     # 为空时不设置显式代理；httpx 仍会按标准环境变量处理系统代理。
     arxiv_proxy: str = ""
