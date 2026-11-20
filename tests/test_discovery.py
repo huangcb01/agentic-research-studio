@@ -98,6 +98,26 @@ def test_feedback_does_not_rebuild_profile_synchronously(monkeypatch):
     assert db.one("SELECT status FROM recommendations WHERE id=?", (rec["id"],))["status"] == "ignored"
 
 
+def test_ignored_feedback_penalizes_related_papers():
+    from app.discovery import profile
+
+    paper = {"external_id": "2401.feedback-terms", "title": "Maritime Vessel Fusion", "authors": "A",
+             "abstract": "AIS and radar fusion for maritime vessel tracking", "url": "u", "pdf_url": "p",
+             "published": "2024-01-01", "venue": "arXiv"}
+    digest.run(papers=[paper])
+    rec = digest.latest()["items"][0]
+    digest.feedback(rec["id"], "ignored")
+    prof = profile.get()
+    assert "maritime" in prof["avoid"]
+    scored = digest.score_papers([
+        {"external_id": "avoid", "title": "Maritime Radar Fusion", "abstract": "maritime radar"},
+        {"external_id": "neutral", "title": "Reasoning Search", "abstract": "reasoning search"},
+    ], prof)
+    assert next(p["score"] for p in scored if p["external_id"] == "avoid") < next(
+        p["score"] for p in scored if p["external_id"] == "neutral"
+    )
+
+
 def test_figure_extraction_skips_full_caption_pages(tmp_path, monkeypatch):
     import fitz
 

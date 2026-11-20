@@ -21,6 +21,7 @@ def _tokens(t: str) -> list[str]:
 def score_papers(papers: list[dict], prof: dict) -> list[dict]:
     kws = [k.lower() for k in prof["keywords"] + prof["pinned"]]
     bl = [b.lower() for b in prof["blacklist"] if b]
+    avoid = [b.lower() for b in prof.get("avoid", []) if b]
     out = []
     for p in papers:
         text = f"{p.get('title','')} {p.get('abstract','')}".lower()
@@ -30,6 +31,8 @@ def score_papers(papers: list[dict], prof: dict) -> list[dict]:
         for k in kws:
             if k and k in text:
                 s += 1.5 if k in prof["pinned"] else 1.0
+        # 「忽略」降低相似论文分数；只有「拉黑」才在上面直接排除。
+        s -= min(3.0, sum(1.0 for k in avoid if k in text))
         toks = set(_tokens(text))
         s += sum(1 for k in prof["short"] if k.lower() in toks) * 0.3  # 短期兴趣加权
         out.append({**p, "score": round(s, 3)})
@@ -194,8 +197,14 @@ def history(limit: int = 30) -> list[dict]:
 def feedback(rec_id: str, status: str, terms: list[str] | None = None, note: str = "") -> dict:
     if status not in {"new", "read", "noted", "ignored", "blacklisted", "pinned", "pushed"}:
         raise ValueError("bad status")
+    auto_terms = False
+    if not terms and status in {"ignored", "blacklisted"}:
+        row = db.one("SELECT p.title, p.abstract FROM recommendations r JOIN papers p ON p.id=r.paper_id WHERE r.id=?", (rec_id,))
+        if row:
+            terms = profile.feedback_terms(row.get("title") or "", row.get("abstract") or "")
+            auto_terms = True
     db.x("UPDATE recommendations SET status=?, feedback=? WHERE id=?",
-         (status, util.dumps({"terms": terms or [], "note": note}), rec_id))
+         (status, util.dumps({"terms": terms or [], "auto_terms": auto_terms, "note": note}), rec_id))
     db.record_event("user", "digest-feedback", rec_id, {"status": status, "terms": terms or []})
     # 反馈读取时会动态计算 blacklist；画像的论文范围没有变化，不能在点击反馈的
     # 同步请求里触发昂贵的 LLM 画像重建，否则「忽略」会被大模型延迟阻塞。

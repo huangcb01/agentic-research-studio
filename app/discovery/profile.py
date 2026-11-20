@@ -17,6 +17,13 @@ STOP = {
     "approach", "method", "model", "paper", "we", "our", "is", "are", "this", "that",
     "novel", "proposed", "via", "towards", "study", "analysis", "framework", "systems",
 }
+FEEDBACK_STOP = STOP | {
+    "using", "based", "approach", "propose", "proposed", "results", "demonstrate", "show",
+    "data", "task", "tasks", "learning", "training", "performance", "experiments", "evaluation",
+    "application", "applications", "system", "systems", "network", "networks", "model", "models",
+    "can", "cannot", "does", "more", "when", "which", "their", "used", "new", "one", "two",
+    "all", "how", "why", "what", "paper", "study", "from", "into", "with", "and", "the", "this", "that",
+}
 SCOPE_KEY = "paper-category-v2-abstract-llm"
 
 
@@ -30,6 +37,20 @@ def _top(texts: list[str], n: int) -> list[str]:
         for w in _tokens(t):
             freq[w] = freq.get(w, 0) + 1
     return [w for w, _ in sorted(freq.items(), key=lambda x: -x[1])[:n]]
+
+
+def feedback_terms(title: str, abstract: str = "", limit: int = 5) -> list[str]:
+    """从被忽略/拉黑论文中提取少量主题词，避免空 terms 让反馈失效。"""
+    title_words = [w for w in _tokens(title) if w not in FEEDBACK_STOP and len(w) >= 3]
+    body_words = [w for w in _tokens(abstract) if w not in FEEDBACK_STOP and len(w) >= 4]
+    out: list[str] = []
+    # 标题词最能代表用户不感兴趣的主题；只有标题词不足时才看摘要。
+    for word in (title_words if len(title_words) >= 2 else title_words + body_words):
+        if word not in out:
+            out.append(word)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _paper_scope() -> tuple[set[str], set[str]]:
@@ -147,24 +168,26 @@ def get() -> dict:
         return build_profile()
     short = db.one("SELECT * FROM interest_profile WHERE id='short'") or {}
     blacklist: set[str] = set()
-    paper_sources, _ = _paper_scope()
-    if paper_sources:
-        marks = ",".join("?" * len(paper_sources))
-        feedback_rows = db.q(
-            "SELECT r.feedback FROM recommendations r JOIN papers p ON p.id=r.paper_id "
-            f"JOIN sources s ON s.external_id=p.external_id WHERE r.status IN ('blacklisted','ignored') AND s.id IN ({marks})",
-            tuple(paper_sources),
-        )
-    else:
-        feedback_rows = []
+    avoid: set[str] = set()
+    # 雷达推荐在用户点击反馈时通常尚未入库，因此反馈范围不能依赖「论文」分类来源。
+    feedback_rows = db.q(
+        "SELECT r.status, r.feedback, p.title, p.abstract FROM recommendations r JOIN papers p ON p.id=r.paper_id "
+        "WHERE r.status IN ('blacklisted','ignored')"
+    )
     for r in feedback_rows:
         d = util.jloads(r["feedback"], {})
-        blacklist.update(d.get("terms", []) if isinstance(d, dict) else [])
+        terms = d.get("terms", []) if isinstance(d, dict) else []
+        terms = terms or feedback_terms(r.get("title") or "", r.get("abstract") or "")
+        if r.get("status") == "blacklisted":
+            blacklist.update(terms)
+        else:
+            avoid.update(terms)
     return {
         "keywords": util.jloads(long.get("keywords"), []),
         "short": util.jloads(short.get("keywords"), []),
         "pinned": util.jloads(long.get("pinned"), []),
         "blacklist": sorted(blacklist),
+        "avoid": sorted(avoid),
         "version": long.get("version", 0),
         "paper_sources": len(_paper_documents()),
         "summary": long.get("summary", ""),
