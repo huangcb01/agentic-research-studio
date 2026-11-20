@@ -48,6 +48,9 @@ interface FigureItem {
   url?: string;
   width?: number;
   height?: number;
+  preview_data_url?: string;
+  main?: boolean;
+  method?: boolean;
 }
 
 function extractArxivId(it: RadarItem): string {
@@ -85,13 +88,13 @@ function buildAgentPrompt(it: RadarItem, history: QaMsg[]): string {
     `HTML: ${htmlUrl}`,
     `PDF: ${pdfUrl}`,
     "阅读优先级：先用 HTML 阅读正文和图注；需要确认版式、公式或下载原文时使用 PDF；abstract 页面用于核对元数据和引用。",
-    `INGESTED: ${sid ? `已入库（source_id=${sid}），全文已切段入库` : "未入库（只有标题与摘要）"}`,
+    `INGESTED: ${sid ? `已入库（source_id=${sid}），全文已切段入库` : "未入库（本地尚无全文缓存）"}`,
     `ABSTRACT: ${(it.abstract ?? "").slice(0, 1200)}`,
     "",
     "## 依据规则",
     sid
       ? `- 工作目录是知识库仓库。全文切段存于 segments 表（按 source_id 查，seq 为段号，0 起）；结构化笔记在 data/notes/（带逐段锚点）。检索用 MCP 工具 kb_search / kb_read_segment / kb_read_note，或直接 uv run python 查库（from app.core import db; db.init_db()）。回答引用段号（如 #12）与关键原句。`
-      : `- 只能依据上面的标题与摘要；可补充通用背景知识但必须标注「（背景知识）」；依据不足就明说，禁止编造论文内容。`,
+      : `- 先尝试通过上面的 HTML 或 PDF 链接读取论文正文、方法和图表；能访问到的内容要说明来源（HTML/PDF）。如果当前 agent 没有可用的网络/浏览工具，再退回标题与摘要。摘要或外部正文都没有覆盖的内容不得编造；通用背景知识必须标注「（背景知识）」；依据不足就明说。`,
     "中文回答，简洁直接，先给结论再给依据。",
   ];
   if (history.length) {
