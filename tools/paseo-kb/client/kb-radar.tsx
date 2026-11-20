@@ -716,11 +716,14 @@ export function KbRadarPanel({ theme, layout, navigation, workspaceId }: PluginW
           delete next[recId];
           return next;
         });
+        void feedbackRpc({ repo, recId, status: "noted" }).catch(() => undefined);
         toast.show(`重复：${r.duplicate_of} 已存在`);
         void q.refetch();
         return;
       }
       if (r.job_id) setIngesting((cur) => ({ ...cur, [recId]: r.job_id as string }));
+      // 入库即视为用户已处理，后续雷达不再重复推荐。
+      void feedbackRpc({ repo, recId, status: "noted" }).catch(() => undefined);
       toast.show(r.retried ? "上次入库失败，已发起重试" : "已开始入库", { variant: "success" });
     } catch (e) {
       setIngesting((cur) => {

@@ -99,7 +99,11 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
         r["external_id"]
         for r in db.q(
             "SELECT DISTINCT p.external_id FROM recommendations r JOIN papers p ON p.id=r.paper_id "
-            "WHERE p.external_id != ''"
+            "LEFT JOIN sources s ON s.external_id=p.external_id "
+            "WHERE p.external_id != '' AND ("
+            "r.status IN ('ignored','read','noted','blacklisted','pinned') "
+            "OR s.status IN ('ready','processing','parsing')"
+            ")"
         )
     }
     fresh = [p for p in papers if p.get("external_id") and p.get("external_id") not in seen_external]

@@ -166,9 +166,12 @@ def test_digest_does_not_repeat_existing_papers():
     first = digest.run(papers=[paper])
     second = digest.run(papers=[paper])
     assert first["count"] == 1
-    assert second["count"] == 0
+    assert second["count"] == 1  # 未处理的 new 推荐允许在后续窗口再次出现
     assert db.one("SELECT status FROM recommendations WHERE run_id=?", (first["run_id"],))["status"] == "new"
-    assert db.q("SELECT id FROM recommendations WHERE run_id=?", (second["run_id"],)) == []
+    rec = digest.latest()["items"][0]
+    digest.feedback(rec["id"], "ignored")
+    third = digest.run(papers=[paper])
+    assert third["count"] == 0
 
 
 def test_profile_blacklist_from_feedback():
