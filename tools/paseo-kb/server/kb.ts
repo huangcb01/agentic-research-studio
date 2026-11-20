@@ -299,7 +299,7 @@ function requireKbRepo(repo: string): string {
 
 export async function radar({ repo }: RpcInput<typeof kbRadar>) {
   const root = requireKbRepo(repo);
-  const res = await httpGet(root, "/api/digest/latest?limit=30");
+  const res = await httpGet(root, "/api/digest/latest?limit=50");
   if (res) {
     const r = res as { run?: unknown; items?: unknown[] };
     return {

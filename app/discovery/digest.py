@@ -125,7 +125,7 @@ def run(papers: list[dict] | None = None, job_id: str = "") -> dict:
         try:
             from app.workers import base
 
-            for rec_id in rec_ids:
+            for rec_id in rec_ids[: settings.radar_figure_prefetch_limit]:
                 base.launch("radar-figures", "--rec-id", rec_id, agent="radar-figures")
         except Exception as e:
             log.warning("figure prefetch launch failed: %s", e)
