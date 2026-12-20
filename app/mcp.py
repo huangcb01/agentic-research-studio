@@ -319,13 +319,16 @@ def _tool_ingest_file(args: dict):
 
     path = (args.get("path") or "").strip()
     url = (args.get("url") or "").strip()
-    if bool(path) == bool(url):
-        return _text({"error": "必须且只能提供 path 或 url 之一"})
+    arxiv_id = (args.get("arxiv_id") or "").strip()
+    if sum([bool(path), bool(url), bool(arxiv_id)]) != 1:
+        return _text({"error": "必须且只能提供 path、url、arxiv_id 之一"})
     extra: list[str] = []
     if path:
         extra += ["--path", path]
-    else:
+    elif url:
         extra += ["--url", url]
+    else:
+        extra += ["--arxiv-id", arxiv_id]
     if args.get("source_type"):
         extra += ["--type", args["source_type"]]
     if args.get("external_id"):
@@ -479,11 +482,12 @@ _WRITE_TOOLS = [
     {"name": "kb_compile_wiki", "description": "把分类编译为 Wiki 页（只读派生物，后台任务）。返回 job_id，用 kb_job_status 查询。",
      "inputSchema": {"type": "object", "properties": {"category_id": {"type": "string"}}, "required": ["category_id"]}},
     {"name": "kb_ingest_file",
-     "description": "入库材料（本地文件路径或公网 URL，PDF/PPT/文本/音频）。后台任务：解析→去重→分段→笔记→分类。"
+     "description": "入库材料（本地文件路径、公网 URL 或 arXiv ID，支持 PDF/PPT/文本/音频）。后台任务：解析→去重→分段→笔记→分类。"
      "返回 job_id，用 kb_job_status 查询（result 含 source_id/note_id 或 duplicate_of）。",
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "本地文件绝对路径"},
-         "url": {"type": "string", "description": "公网 URL（与 path 二选一）"},
+         "url": {"type": "string", "description": "公网 URL（与 path/arxiv_id 三选一）"},
+         "arxiv_id": {"type": "string", "description": "arXiv 论文 ID（如 2501.12345，与 path/url 三选一）"},
          "source_type": {"type": "string", "description": "可选：paper/slides/text/audio"},
          "external_id": {"type": "string", "description": "可选：arXiv id 等外部标识"}}, }},
     {"name": "kb_run_radar", "description": "触发每日论文雷达（抓取 arXiv/OpenReview/bioRxiv → 打分 → Digest）。后台任务，返回 job_id。",

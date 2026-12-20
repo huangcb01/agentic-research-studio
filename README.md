@@ -85,12 +85,12 @@ docker compose up -d    # 数据落在 kb-data 卷
 
 若 `.env` 设置了 `KB_MCP_TOKEN`，外部 agent 再注入同值即可启用额外的进程间写入保护；个人 Paseo 本机使用不需要该变量。
 
-- **只读工具（恒开放）**：`kb_search` / `kb_list_sources` / `kb_read_note` / `kb_read_segment` / `kb_get_bibtex` / `kb_list_categories` / `kb_latest_digest`
+- **只读工具（恒开放）**：`kb_search` / `kb_list_sources` / `kb_read_note` / `kb_read_segment` / `kb_get_bibtex` / `kb_list_categories` / `kb_latest_digest` / `kb_paper_ask`
 - **写 / 任务工具（可选开启）**：`.env` 设置 `KB_MCP_WRITABLE=1` 即可在个人 Paseo 工作区使用；`KB_MCP_TOKEN` 只作为外部 agent 的可选进程间门控，不是用户登录：
   - 笔记：`kb_create_note` / `kb_write_note` / `kb_update_section`（仅 auto 区，用户手写内容不被触碰）/ `kb_delete_note`
   - 分类：`kb_create_category` / `kb_set_category`（空串=取消归类）/ `kb_merge_category`
   - 来源：`kb_delete_source` / `kb_merge_source` / `kb_edit_segment`（片段纠错+重嵌入）
-  - 任务（detached worker，`kb_job_status` 查询）：`kb_ingest_file` / `kb_run_radar` / `kb_run_lint` / `kb_run_weekly` / `kb_run_version_check` / `kb_compile_wiki`
+  - 任务（detached worker，`kb_job_status` 查询）：`kb_ingest_file`（支持 `path` / `url` / `arxiv_id`） / `kb_run_radar` / `kb_run_lint` / `kb_run_weekly` / `kb_run_version_check` / `kb_compile_wiki`
 
 写操作与 Paseo 面板走同一 `persist_note` / `pipeline` 通道：auto/用户区分离、版本历史、git 自动提交、向量重算全部一致；任务状态落 `jobs` 表，面板「设置」页 `/api/jobs` 同源。
 
@@ -112,4 +112,34 @@ data/
 │   └─ _unfiled/<source_id>/    无笔记来源的原件家
 ├─ state/    兴趣画像等状态 JSON——需同步
 └─ cache/    kb.db + vectors/（可重建缓存，不同步；rebuild-index 可全量重建）
+```
+
+## SuperARIS + ARIS 课题联动（子树集成）
+
+本仓库通过 `git subtree --squash` 集成了 `third_party/aris` 与 `third_party/superaris`（后者已作为 editable 依赖纳入 `.venv`），科研课题集中存放在 `projects/<课题名>/`（默认被主仓库 `.gitignore` 忽略，互不污染）。
+
+通过配套 CLI `kb-research` 一键完成课题初始化、MCP 读写打通与 SuperARIS 启动：
+
+```bash
+# 1. 创建课题目录，自动写入 Claude (.mcp.json) / Codex (.codex/config.toml) 的 kb MCP 与协作指引
+uv run kb-research init my-topic
+
+# 2. 校验 ARIS 子树、KB MCP 实时握手与课题配置
+uv run kb-research doctor my-topic
+
+# 3. 预览或启动 SuperARIS（自动注入 SUPERARIS_ARIS_REPO=third_party/aris）
+uv run kb-research start my-topic --plan
+uv run kb-research start my-topic
+
+# 其他 SuperARIS 命令透传（如 brief / board / usage / 交互向导）
+uv run kb-research superaris brief projects/my-topic
+uv run kb-research list
+```
+
+### 同步上游子树更新
+
+```bash
+git update-index -q --refresh
+git fetch --no-tags aris main && git subtree pull --prefix=third_party/aris aris/main --squash
+git fetch --no-tags superaris main && git subtree pull --prefix=third_party/superaris superaris/main --squash
 ```

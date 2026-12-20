@@ -16,7 +16,14 @@ dependencies = [
     "python-pptx>=1.0",
     "pybtex>=0.24",
     "lancedb>=0.15",
+    "superaris",
 ]
+
+[project.scripts]
+kb-research = "app.research_bridge:main"
+
+[tool.uv.sources]
+superaris = { path = "third_party/superaris", editable = true }
 
 [project.optional-dependencies]
 dev = [
@@ -46,6 +53,7 @@ module-root = "."
 # 内嵌 prompt / SQL 字符串较长，放宽行长
 line-length = 160
 target-version = "py312"
+extend-exclude = ["third_party", "projects"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
@@ -63,7 +71,8 @@ testpaths = ["tests"]
 
 [tool.mypy]
 python_version = "3.12"
+exclude = ["^third_party/", "^projects/"]
 
 [[tool.mypy.overrides]]
-module = ["apscheduler.*", "pybtex.*", "fitz", "pyarrow.*", "faster_whisper.*"]
+module = ["apscheduler.*", "pybtex.*", "fitz", "pyarrow.*", "faster_whisper.*", "superaris", "superaris.*"]
 ignore_missing_imports = true

@@ -27,3 +27,7 @@ out/
 
 # Local tool state
 .code-review-graph/
+
+# Research projects (each project manages its own files / git repo)
+projects/*
+!projects/README.md
