@@ -1,10 +1,19 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { KbExplorerPanel } from "./client/kb-explorer";
 import { KbNotePanel } from "./client/kb-note-panel";
+import { KbPdfPanel } from "./client/kb-pdf-panel";
 import { requestNote } from "./client/kb-note-store";
 import { kbAttach } from "./shared/kb";
 
 export default function contribute(client: PluginClientContext) {
+  // PDF 文件面板：Paseo 没有内置 PDF 面板，来源原件 / 笔记附件的 PDF 链接到文件标签页后由它渲染
+  const pdfPanel = client.addFilePanel({
+    id: "kb-pdf",
+    title: "PDF",
+    icon: "FileText",
+    files: { extensions: ["pdf"] },
+    Component: KbPdfPanel,
+  });
   // 笔记标签页（当前工作区标签栏的一个 tab）：侧边栏点击笔记 →
   // requestNote 记录是哪篇（workspace 面板 openPanel 不能带参数）+ openPanel 打开/聚焦本标签。
   // 同一标签重复点不同笔记 = 重定位；首次点击 = 新建该标签。
@@ -53,6 +62,7 @@ export default function contribute(client: PluginClientContext) {
     },
   });
   return () => {
+    pdfPanel();
     notePanel();
     panel();
     attach();

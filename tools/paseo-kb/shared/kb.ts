@@ -186,6 +186,24 @@ export const kbExportFile = defineRpc({
   output: z.object({ file_path: z.string(), size: z.number() }),
 });
 
+// ---------------- 文件定位（用 Paseo 内置文件查看器打开） ----------------
+// 插件 API 没有 openFile：面板用宿主 Markdown 的文件链接把磁盘文件交给 Paseo 的文件标签页
+// （见 client/kb-file.tsx）。这里把 KB 资源定位到磁盘，返回适合做链接的路径
+// （KB 仓库根内用相对路径，否则绝对路径）；文件不存在或无法定位时 path 为 null，面板回退浏览器。
+
+export const kbFilePath = defineRpc({
+  name: "kb.file_path",
+  input: z.discriminatedUnion("kind", [
+    // 论文雷达的图：返回图所在目录（调用方再拼 filename）
+    z.object({ kind: z.literal("figure-dir"), repo: z.string(), recId: z.string() }),
+    // 雷达里一篇论文的 PDF：已入库是来源原件，否则 KB 服务按需下载到缓存（首次较慢）
+    z.object({ kind: z.literal("paper-pdf"), repo: z.string(), recId: z.string() }),
+    // 来源最新版本的原件
+    z.object({ kind: z.literal("source-file"), repo: z.string(), sourceId: z.string() }),
+  ]),
+  output: z.object({ path: z.string().nullable() }),
+});
+
 // Web 服务可达地址（面板内「打开原件」跳系统浏览器用；端口取 .env KB_PORT）
 export const kbWebBase = defineRpc({
   name: "kb.web_base",

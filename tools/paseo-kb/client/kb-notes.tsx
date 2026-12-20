@@ -11,6 +11,7 @@ import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { kbNotes } from "../shared/kb";
+import { opensInFileTab, useFileLinkPress } from "./kb-file";
 import { card, chipBtn, chipText, inputStyle, muted, useKbApi } from "./kb-ui";
 
 /** 侧边栏点击笔记 → 在当前工作区打开「知识库笔记」标签页（标签页内解析 repo） */
@@ -21,6 +22,8 @@ interface FileRow {
   size?: number;
   kind?: string;
   url?: string;
+  /** 附件原件的磁盘路径（文件链接用）；文件不在了或笔记本体时为空 */
+  path?: string | null;
 }
 
 interface NoteRow {
@@ -88,6 +91,7 @@ export function KbNotesPanel({
   const toast = useToast();
   const repo = useWorkspace(workspaceId, (w) => (w ? w.projectRootPath : null));
   const api = useKbApi(repo);
+  const fileLink = useFileLinkPress();
   const openNote = (n: NoteRow) => onOpenNote(n.id, n.title);
 
   const q = useQuery({
@@ -120,11 +124,13 @@ export function KbNotesPanel({
       else next[id] = true;
       return next;
     });
-  const openFile = (n: NoteRow, f: FileRow) => {
+  const openFile = async (n: NoteRow, f: FileRow) => {
     if (f.kind === "note" || !f.url) {
       openNote(n);
       return;
     }
+    // PDF / 图片等能在文件标签页显示的，桌面端用 Paseo 打开；其余或宿主没接住 → 系统浏览器
+    if (f.path && opensInFileTab(f.path) && (await fileLink.press(f.path))) return;
     void openExternalUrl(f.url);
   };
 
@@ -280,7 +286,7 @@ export function KbNotesPanel({
               <Pressable
                 key={f.name}
                 accessibilityRole="button"
-                onPress={() => openFile(n, f)}
+                onPress={() => void openFile(n, f)}
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
@@ -426,6 +432,7 @@ export function KbNotesPanel({
           {expanded["__uncat__"] && uncategorized.map(renderNote)}
         </View>
       )}
+      {fileLink.anchor}
     </ScrollView>
   );
 }

@@ -5,6 +5,7 @@ import {
   ensureService,
   exportFile,
   feedback,
+  filePath,
   ingest,
   ingestPath,
   jobs,
@@ -19,9 +20,10 @@ import {
 } from "./server/kb";
 import {
   kbApi,
+  kbEnsureService,
   kbExportFile,
   kbFeedback,
-  kbEnsureService,
+  kbFilePath,
   kbIngest,
   kbIngestPath,
   kbJobs,
@@ -37,7 +39,7 @@ import {
 
 export default function contribute(server: PluginServerContext) {
   // ① KB 工作区的 agent 自动注入 stdio MCP（token 门控）+ 工具预批准
-  registerHook(server);
+  const unregisterHook = registerHook(server);
   // ② 仪表盘数据（kbstat 快照）
   server.handle(kbSnapshot, snapshot);
   // ③ 附件源检索（笔记 / 来源 / 暂存选中）+ 选中暂存
@@ -57,5 +59,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(kbExportFile, exportFile);
   server.handle(kbWebBase, webBaseRpc);
   server.handle(kbEnsureService, ensureService);
-  return () => {};
+  // ⑥ 磁盘文件定位（Paseo 文件标签页打开图片 / PDF 原件）
+  server.handle(kbFilePath, filePath);
+  return () => {
+    unregisterHook();
+  };
 }

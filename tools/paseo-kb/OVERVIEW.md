@@ -4,11 +4,11 @@
 
 ## 能力
 
-1. **MCP 注入钩子**（`agent.create` 前置）
+1. **MCP 注入钩子**（`agent.create.before`）
    - 工作区 cwd 在 KB 仓库内（向上找到 `app/mcp.py`）时，自动注入 `kb` stdio MCP server；
    - 从 KB `.env` 读 `KB_MCP_WRITABLE` / `KB_MCP_TOKEN`：个人模式只需显式开启 `KB_MCP_WRITABLE`，token 仅作为可选的外部 agent 进程间门控；
    - 显式传 `PYTHONPATH`（仓库根）与 `KB_DATA_DIR`（.env 值绝对化），cwd 不受 provider 归一化影响；
-   - `toolPolicy.preapproved` 预批准全部 `kb_*` 工具（免逐次询问；写权限仍由 KB 侧 token 把关）。
+   - `toolPolicy.preapproved` 在调用方已有条目之后追加全部 `kb_*` 工具（免逐次询问；写权限仍由 KB 侧 token 把关）。
 
 2. **知识库统一面板**（「知识库」tab，`locations: ["workspace", "explorer"]`）
    - 两个位置都能打开：右侧边栏（Explorer）或主窗口「新建标签页」——按布局需要任选；
@@ -25,12 +25,18 @@
        - 「问答」展开多轮追问框（服务端持久会话，入库后回答自动引用该论文全文片段；消息用宿主 Markdown 组件渲染）；
        - 「问 agent ↗」带论文上下文（标题/摘要/入库状态 + 面板内已有问答）创建一个临时 Paseo agent（`opencode/newapi/qwen3.8-27b`，build 模式，auto_accept，label `kb:paper-qa`），并直接打开其会话——深读对话在 agent 自己的 UI 里进行（原生多轮、工具调用透明、可全文检索核验；cwd=KB 仓库故自动注入 kb_* MCP），面板不做桥接；
        - 「入库」= Web 的 `POST /api/sources/arxiv`（failed 来源自动转重试；已入库/入库中按钮禁用），任务每 4s 轮询，完成后自动刷新状态；
-       - 「忽略」= 隐藏当前推荐；“入库”才会下载全文并生成可检索的来源/笔记。兴趣主题固定在画像区域完成，不在每篇论文卡片上重复提供“收藏/拉黑”。
+       - 「忽略」= 隐藏当前推荐；“入库”才会下载全文并生成可检索的来源/笔记。兴趣主题固定在画像区域完成，不在每篇论文卡片上重复提供“收藏/拉黑”；
+      - 「图」展开论文图：桌面端点图片直接在文件标签页打开原图（Paseo 内置图片面板，可缩放）。拿不到磁盘文件或宿主没接住时，回退到工作区浏览器标签。
+      - 「PDF」：Paseo 内置浏览器标签渲染不了 PDF，所以桌面端用文件标签页里的 PDF 面板打开。已入库的论文打开来源原件；未入库的由 KB 服务按需下载一份到 `data/cache/radar-pdf/`（文件名是 arXiv id，首次打开要等下载，之后直接用缓存）。下载失败或不在桌面端时照旧开系统浏览器；
    - 写门控：个人 Paseo 工作区只需 KB `.env` 的 `KB_MCP_WRITABLE=1`；`KB_MCP_TOKEN` 仅作为外部 agent 的可选进程间门控，不提供登录；
    - **笔记 section**：
      - 笔记列表（按更新时间）→ 详情 Markdown 预览（宿主 Markdown 组件；frontmatter / auto 区块标记已剥离）；
-     - 「在 Paseo 编辑器打开」：渲染工作区文件链接（`data/notes/<id>/note.md`），点击由宿主在文件标签打开——主区分屏后把文件 tab 拖到右窗格，即「Agent 对话｜笔记」并排，Markdown 面板切 Source 视图就是 Paseo 编辑器，Ctrl/Cmd+S 保存；
-   - 「打开原件」：Electron 宿主开工作区浏览器标签，其它平台开系统浏览器。
+     - 「在 Paseo 编辑器打开」：渲染工作区文件链接（笔记本体在 `data/notes/` 下），点击由宿主在文件标签打开——主区分屏后把文件 tab 拖到右窗格，即「Agent 对话｜笔记」并排，Markdown 面板切 Source 视图就是 Paseo 编辑器，Ctrl/Cmd+S 保存；
+   - 「打开原件」（来源页「原件 ↗」、搜索页「打开原文」、笔记里的附件）：
+     - PDF、图片、常见文本：桌面端直接在文件标签页打开，图片用 Paseo 内置图片面板，PDF 用本插件注册的 PDF 面板（Paseo 没有内置 PDF 面板）。来源页的「在文件标签页打开原件」链接是同一入口，各平台可点；
+     - 其余类型（docx / pptx / zip …）、带页码的「原文 pN」跳转、拿不到磁盘文件或非桌面端：照旧开系统浏览器。
+
+4. **PDF 文件面板**（`kb-pdf`）：接管工作区里 `.pdf` 文件的文件标签页，用平台自带的 PDF 查看器显示；Android 不支持内联 PDF。雷达里的「PDF」按钮、来源页的「原件 ↗」、笔记里的 PDF 附件都经它显示。
 
 3. **附件源**（composer 附件菜单「KB 笔记 / 来源」）
    - 检索走 `app.kbstat search`（笔记全文快照 / 来源片段摘录），服务端从 daemon workspace 列表自动发现 KB 仓库；
@@ -54,6 +60,6 @@ paseo plugin ls / paseo plugin logs paseo-kb
 
 ## 依赖
 
-- Paseo 0.13+：workspace 面板统一 props（`tab`/`useTabState`）、面板 `locations: ["explorer"]`（右侧边栏）、宿主 `Markdown`（工作区文件链接行为）、`useToast`、宿主 `TextInput`
+- Paseo 0.15+：`server.addHook`（0.15 起；旧的 `server.before` 已废弃）、workspace 面板统一 props（`tab`/`useTabState`）、面板 `locations: ["explorer"]`（右侧边栏）、宿主 `Markdown`（工作区文件链接行为）、文件面板 `addFilePanel` + `DocumentFrame`、`useToast`、宿主 `TextInput`
 - KB 侧：`app/mcp.py`（MCP server）、`app/kbstat.py`（状态 CLI）、`app/kbui.py`（面板数据/动作 CLI）、`app/workers/`（detached 任务）
 - 主机：`uv`（daemon PATH 内）；个人模式附件和原件链接固定走 `127.0.0.1`

@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     arxiv_categories: list[str] = ["cs.CL", "cs.LG", "cs.AI"]
     digest_size: int = 50
     # 雷达候选池上限：不是最终推荐条数；最终条数由 digest_size 控制。
-    arxiv_daily_limit: int = 200
+    arxiv_daily_limit: int = 500
     radar_figure_prefetch_limit: int = 8
     radar_lookback_days: int = 5
     # arXiv 请求：可选显式 HTTP 代理（WSL 下例如 http://127.0.0.1:7897）。

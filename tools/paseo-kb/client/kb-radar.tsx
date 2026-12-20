@@ -11,7 +11,8 @@ import {
 import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";
-import { kbFeedback, kbIngest, kbJobs, kbQa, kbRadar, kbWebBase } from "../shared/kb";
+import { kbFeedback, kbFilePath, kbIngest, kbJobs, kbQa, kbRadar, kbWebBase } from "../shared/kb";
+import { useFileLinkPress } from "./kb-file";
 import { KbMarkdown } from "./kb-markdown";
 import { card, chipBtn, chipText, inputStyle, muted, useKbApi } from "./kb-ui";
 
@@ -51,6 +52,12 @@ interface FigureItem {
   preview_data_url?: string;
   main?: boolean;
   method?: boolean;
+}
+
+interface FigureState {
+  status: string;
+  items?: FigureItem[];
+  error?: string;
 }
 
 function extractArxivId(it: RadarItem): string {
@@ -149,9 +156,11 @@ function RadarItem({
   }
   const qaRpc = useRpc(kbQa);
   const webBaseRpc = useRpc(kbWebBase);
+  const filePathRpc = useRpc(kbFilePath);
   const api = useKbApi(repo);
   const toast = useToast();
   const paseo = usePaseo();
+  const fileLink = useFileLinkPress();
   const [expanded, setExpanded] = useState(false);
   const [msgs, setMsgs] = useState<QaMsg[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -159,16 +168,21 @@ function RadarItem({
   const [thinking, setThinking] = useState(false);
   const [agentBusy, setAgentBusy] = useState(false);
   const [figuresOpen, setFiguresOpen] = useState(false);
-  const [figureState, setFigureState] = useState<{ status: string; items?: FigureItem[]; error?: string } | null>(null);
+  const [figureState, setFigureState] = useState<FigureState | null>(null);
   const [figureData, setFigureData] = useState<Record<string, string>>({});
+  // 图所在的磁盘目录（文件链接用）：桌面端据此用 Paseo 内置图片面板打开原图
+  const [figureDir, setFigureDir] = useState<string | null>(null);
   const [figureWidth, setFigureWidth] = useState(0);
   const [figureIndex, setFigureIndex] = useState(0);
+  // 论文 PDF 首次打开要等 KB 服务下载
+  const [pdfBusy, setPdfBusy] = useState(false);
 
   const c = theme.colors;
   const done = item.ingested === "ready";
   const visibleStatus = feedbackStatus ?? item.status;
   const ignored = visibleStatus === "ignored" || visibleStatus === "blacklisted";
   const aid = extractArxivId(item);
+  const currentFigure = figureState?.items?.[figureIndex];
 
   const btn = (disabled: boolean) =>
     ({
@@ -181,6 +195,9 @@ function RadarItem({
   const btnText = (color: string) => ({ color, fontSize: 14, fontWeight: "600" as const });
 
   async function openFigure(fig: FigureItem) {
+    // 桌面端优先用 Paseo 内置图片面板（文件标签页，可缩放）；
+    // 拿不到磁盘目录或宿主没接住 → 回退到工作区浏览器标签
+    if (figureDir && fig.filename && (await fileLink.press(`${figureDir}/${fig.filename}`))) return;
     const uri = fig.filename ? figureData[fig.filename] : "";
     const browser = navigation?.openBrowser;
     if (!uri || !browser) return;
@@ -195,19 +212,46 @@ function RadarItem({
     }
   }
 
+  // 论文 PDF：内置浏览器标签渲染不了 PDF，所以用文件标签页里的 PDF 面板。
+  // 已入库 = 来源原件；未入库 = KB 服务按需下载到缓存（首次要等下载）。
+  // 拿不到本地文件（下载失败等）或不在桌面端 → 系统浏览器。
+  async function openPaperPdf() {
+    const url = item.pdf_url as string;
+    if (pdfBusy) return;
+    if (!fileLink.supported) {
+      void openExternalUrl(url);
+      return;
+    }
+    setPdfBusy(true);
+    let local: string | null = null;
+    let opened = false;
+    try {
+      local = (await filePathRpc({ kind: "paper-pdf", repo, recId: item.id })).path;
+      opened = !!local && (await fileLink.press(local));
+    } catch {
+      local = null;
+    }
+    setPdfBusy(false);
+    if (opened) return;
+    if (!local) toast.show("拿不到 PDF 的本地副本，已改用系统浏览器打开", { variant: "error" });
+    void openExternalUrl(url);
+  }
+
   async function loadFigures() {
     try {
-      const data = (await api(`/api/digest/${encodeURIComponent(item.id)}/figures`)) as {
-        status?: string;
-        items?: FigureItem[];
-        error?: string;
-      };
+      const data = (await api(`/api/digest/${encodeURIComponent(item.id)}/figures`)) as FigureState;
       const initialData: Record<string, string> = {};
       for (const fig of data.items ?? []) {
         if (fig.filename && fig.preview_data_url) initialData[fig.filename] = fig.preview_data_url;
       }
       if (Object.keys(initialData).length) setFigureData((cur) => ({ ...initialData, ...cur }));
       setFigureState({ status: data.status ?? "error", items: data.items ?? [], error: data.error });
+      setFigureDir(null);
+      if (data.status === "ready" && data.items?.length) {
+        filePathRpc({ kind: "figure-dir", repo, recId: item.id })
+          .then((r) => setFigureDir(r.path))
+          .catch(() => setFigureDir(null));
+      }
     } catch (e) {
       setFigureState({ status: "error", items: [], error: (e as Error).message });
     }
@@ -430,12 +474,18 @@ function RadarItem({
         {item.pdf_url && (
           <Pressable
             accessibilityRole="button"
-            onPress={() => void openExternalUrl(item.pdf_url as string)}
-            style={{ marginLeft: aid ? undefined : "auto", paddingVertical: 4, paddingHorizontal: 4 }}
+            disabled={pdfBusy}
+            onPress={() => void openPaperPdf()}
+            style={{
+              marginLeft: aid ? undefined : "auto",
+              paddingVertical: 4,
+              paddingHorizontal: 4,
+              opacity: pdfBusy ? 0.45 : 1,
+            }}
           >
-            {/* Paseo 内置浏览器无法渲染 PDF（webview 无内联 PDF 查看器，见上游 issue #1956，
-                实测 arXiv PDF 开在内置浏览器为空白页）→ PDF 固定走系统浏览器 */}
-            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>PDF ↗</Text>
+            {/* 内置浏览器标签渲染不了 PDF（arXiv PDF 开在里面是空白页，见上游 issue #1956）
+                → 桌面端用文件标签页里的 PDF 面板 */}
+            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>{pdfBusy ? "PDF …" : "PDF"}</Text>
           </Pressable>
         )}
       </View>
@@ -500,20 +550,18 @@ function RadarItem({
                 </View>
               ))}
             </ScrollView>
-            {(() => {
-              const current = figureState.items?.[figureIndex];
-              if (!current) return null;
-              return (
-                <Text style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 4 }} numberOfLines={3}>
-                  {current.main ? "主图 · " : current.method ? "方法图 · " : ""}
-                  {current.caption || `${current.kind === "page" ? "图注页" : "图像"} · 第 ${current.page ?? "?"} 页`}
-                </Text>
-              );
-            })()}
+            {currentFigure && (
+              <Text style={{ color: c.foregroundMuted, fontSize: 12, marginTop: 4 }} numberOfLines={3}>
+                {currentFigure.main ? "主图 · " : currentFigure.method ? "方法图 · " : ""}
+                {currentFigure.caption || `${currentFigure.kind === "page" ? "图注页" : "图像"} · 第 ${currentFigure.page ?? "?"} 页`}
+              </Text>
+            )}
             </View>
           )}
         </View>
       )}
+
+      {fileLink.anchor}
 
       {expanded && (
         <View

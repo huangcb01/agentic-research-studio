@@ -63,11 +63,16 @@ class _HtmlFigureParser(HTMLParser):
             self.current = None
 
 
-def _dir(external_id: str) -> Path:
+def dir_of(external_id: str) -> Path:
+    """一篇论文的图缓存目录：只算路径，不创建。"""
     import hashlib
 
     key = hashlib.sha256(external_id.encode()).hexdigest()[:24]
-    out = paths.data_dir() / "cache" / "radar-figures" / key
+    return paths.data_dir() / "cache" / "radar-figures" / key
+
+
+def _dir(external_id: str) -> Path:
+    out = dir_of(external_id)
     out.mkdir(parents=True, exist_ok=True)
     return out
 

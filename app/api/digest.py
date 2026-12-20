@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import mimetypes
 
 from fastapi import APIRouter, HTTPException
@@ -12,6 +13,7 @@ from app.core import db, tasks, util
 from app.discovery import digest, profile
 
 router = APIRouter()
+log = logging.getLogger("kb.api.digest")
 
 
 @router.get("/latest")
@@ -94,7 +96,39 @@ def figures(rec_id: str):
                         preview_count += 1
                     except Exception:
                         pass
+        # 图所在缓存目录的绝对路径：Paseo 插件据此用内置文件查看器打开原图（客户端再拼 filename）。
+        state["dir"] = str(figure_service.dir_of(row["external_id"]))
     return state
+
+
+@router.get("/{rec_id}/pdf")
+def paper_pdf(rec_id: str):
+    """论文 PDF 的本地副本路径：已入库给来源原件，否则按需下载到缓存。
+
+    Paseo 的内置浏览器渲染不了 PDF，插件据此把本地文件放进文件标签页打开。"""
+    from app.discovery import pdf_cache
+
+    row = db.one(
+        "SELECT p.external_id, p.pdf_url, s.id AS source_id FROM recommendations r "
+        "JOIN papers p ON p.id=r.paper_id LEFT JOIN sources s ON s.external_id=p.external_id "
+        "WHERE r.id=?",
+        (rec_id,),
+    )
+    if not row:
+        raise HTTPException(404, "recommendation not found")
+    if row.get("source_id"):
+        from app.notes import attachments
+
+        resolved = attachments.resolve_file(row["source_id"])
+        if resolved and resolved[1].lower().endswith(".pdf"):
+            return {"path": resolved[1]}
+    if not row.get("pdf_url"):
+        raise HTTPException(404, "论文没有 PDF 地址")
+    try:
+        return {"path": str(pdf_cache.local_pdf(row["external_id"], row["pdf_url"]))}
+    except Exception as e:
+        log.warning("paper pdf download failed for %s: %s", rec_id, e)
+        raise HTTPException(502, f"PDF 下载失败：{e}") from e
 
 
 @router.get("/{rec_id}/figures/file/{filename}")

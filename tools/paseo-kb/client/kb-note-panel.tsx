@@ -10,6 +10,7 @@ import { Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { kbNote, kbStage } from "../shared/kb";
+import { fileLinkMarkdown } from "./kb-file";
 import { KbMarkdown } from "./kb-markdown";
 import { useNoteRequest } from "./kb-note-store";
 import { card, chipBtn, chipText, muted, sectionTitle, useKbApi } from "./kb-ui";
@@ -174,7 +175,10 @@ function KbNoteBody({
     .filter(Boolean);
 
   const n = d.data as { note_id: string; title: string; relpath: string; md: string } | undefined;
-  const editorLink = n ? `**[在 Paseo 编辑器打开 ${n.relpath}](${n.relpath})**` : "";
+  // 链接地址必须百分号编码：带空格的裸路径（笔记目录名几乎都有空格）不构成 Markdown 链接
+  const editorLink = n
+    ? `**${fileLinkMarkdown(`在 Paseo 编辑器打开 ${n.relpath}`, n.relpath)}**`
+    : "";
 
   // 外部编辑检测（内置编辑器直接改文件：内容立刻生效，但绕过版本/索引 → 需一键补记）
   useEffect(() => {

@@ -4,7 +4,8 @@ import { openExternalUrl, useRpc, useWorkspace, type PluginWorkspacePanelProps }
 import { TextInput } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { kbWebBase } from "../shared/kb";
+import { kbFilePath, kbWebBase } from "../shared/kb";
+import { opensInFileTab, useFileLinkPress } from "./kb-file";
 import { KbMarkdown } from "./kb-markdown";
 import { card, chipBtn, chipText, inputStyle, muted, useKbApi } from "./kb-ui";
 
@@ -14,6 +15,8 @@ export function KbSearchPanel({ theme, layout, workspaceId, onOpenNote }: Plugin
   const repo = useWorkspace(workspaceId, (w) => (w ? w.projectRootPath : null));
   const api = useKbApi(repo);
   const webBaseRpc = useRpc(kbWebBase);
+  const filePathRpc = useRpc(kbFilePath);
+  const fileLink = useFileLinkPress();
   const [text, setText] = useState("");
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<"all" | "sources" | "notes">("all");
@@ -37,6 +40,12 @@ export function KbSearchPanel({ theme, layout, workspaceId, onOpenNote }: Plugin
       const { base } = await webBaseRpc({ repo });
       let page = 0;
       try { page = Number((JSON.parse(it.locator || "{}") as { page?: number }).page || 0); } catch { page = 0; }
+      // 带页码的跳转走系统浏览器（文件链接带不了 #page）；
+      // 否则能在文件标签页显示的类型用 Paseo 打开，其余照旧系统浏览器
+      if (!page) {
+        const { path } = await filePathRpc({ kind: "source-file", repo, sourceId: it.source_id });
+        if (path && opensInFileTab(path) && (await fileLink.press(path))) return;
+      }
       await openExternalUrl(`${base}/api/sources/${encodeURIComponent(it.source_id)}/file?inline=1${page ? `#page=${page}` : ""}`);
     } catch (e) {
       // 搜索本身仍可用；打开失败由宿主 toast 之外的错误文本承接不方便，这里静默保留结果。
@@ -94,6 +103,7 @@ export function KbSearchPanel({ theme, layout, workspaceId, onOpenNote }: Plugin
           {it.kind === "note" && it.note_id ? <Pressable accessibilityRole="button" onPress={() => onOpenNote(it.note_id as string, it.title)} style={chipBtn(c)}><Text style={chipText(c)}>打开笔记</Text></Pressable> : <Pressable accessibilityRole="button" onPress={() => void openSource(it)} style={chipBtn(c)}><Text style={chipText(c)}>打开原文</Text></Pressable>}
         </View>
       </View>)}
+      {fileLink.anchor}
     </ScrollView>
   );
 }

@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { RpcInput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
@@ -10,6 +10,7 @@ import {
   kbExportFile,
   kbFeedback,
   kbEnsureService,
+  kbFilePath,
   kbIngest,
   kbIngestPath,
   kbJobs,
@@ -94,12 +95,14 @@ const runKbstat = (repo: string, args: string[]) => runKb(repo, args, 20_000, "a
 // 由各 handler 回退到 `uv run` 子进程（与 Web 同一代码路径，只是慢）。
 
 const API_TIMEOUT_MS = 2_500;
+// 雷达里未入库论文的 PDF：首次要下载，其余调用用不到这么久
+const PDF_TIMEOUT_MS = 60_000;
 
-async function httpGet(root: string, path: string): Promise<unknown | null> {
+async function httpGet(root: string, path: string, timeoutMs = API_TIMEOUT_MS): Promise<unknown | null> {
   const env = readKbEnv(root);
   const base = `http://127.0.0.1:${env.port ?? 8000}`;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(`${base}${path}`, { signal: ctrl.signal });
     if (!res.ok) return null;
@@ -344,8 +347,10 @@ export async function notes({ repo }: RpcInput<typeof kbNotes>) {
     : (await runKb(root, ["notes"], 30_000)) as z.input<typeof kbNotes.output>) as {
     notes?: Array<Record<string, unknown>>;
   };
-  // 层级展示：给目录内文件加可点击 URL（笔记本体在面板内打开，附件走系统浏览器）
+  // 层级展示：给目录内文件加可点击 URL（笔记本体在面板内打开，附件走浏览器）；
+  // 附件原件另给磁盘路径（Paseo 文件标签页用），文件不在了就不给。
   const base = webBase(root);
+  const notesDir = join(kbDataDir(root), "notes");
   for (const n of data.notes ?? []) {
     const dir = String(n.md_path ?? "").split("/")[1] ?? "";
     if (!dir) continue;
@@ -353,6 +358,8 @@ export async function notes({ repo }: RpcInput<typeof kbNotes>) {
     if (!Array.isArray(files)) continue;
     for (const f of files) {
       f.url = `${base}/api/notes/file?path=${encodeURIComponent(`${dir}/${String(f.name)}`)}`;
+      const abs = inside(notesDir, resolve(notesDir, dir, String(f.name)));
+      f.path = f.kind !== "note" && abs && isFile(abs) ? linkPath(root, abs) : null;
     }
   }
   const tree = (catsRes as { tree?: unknown[] } | null)?.tree;
@@ -586,6 +593,62 @@ async function ensureServiceOnce(repo: string): Promise<ServiceResult> {
 export async function webBaseRpc({ repo }: RpcInput<typeof kbWebBase>) {
   const root = requireKbRepo(repo);
   return { base: webBase(root) };
+}
+
+// ---------------- 文件定位：磁盘路径 → 文件链接路径 ----------------
+
+function kbDataDir(root: string): string {
+  return readKbEnv(root).dataDir ?? join(root, "data");
+}
+
+function isFile(p: string): boolean {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** p 落在 base 目录内（不含 base 自身）时原样返回，否则 null。 */
+function inside(base: string, p: string): string | null {
+  return p.startsWith(base.endsWith(sep) ? base : base + sep) ? p : null;
+}
+
+/** 文件链接用的路径：在 KB 仓库根内用相对路径（短、跟着仓库走），否则用绝对路径。 */
+function linkPath(root: string, abs: string): string {
+  const posix = (p: string) => p.split(sep).join("/");
+  const rel = relative(root, abs);
+  return rel && !rel.startsWith("..") ? posix(rel) : posix(abs);
+}
+
+/** 论文雷达的图 / 来源原件在磁盘上的位置（见 shared 的 kbFilePath）。 */
+export async function filePath(input: RpcInput<typeof kbFilePath>) {
+  const root = requireKbRepo(input.repo);
+  if (input.kind === "figure-dir") {
+    const res = (await httpGet(root, `/api/digest/${encodeURIComponent(input.recId)}/figures`)) as {
+      dir?: unknown;
+    } | null;
+    const dir = typeof res?.dir === "string" ? res.dir : "";
+    return { path: dir && existsSync(dir) ? linkPath(root, dir) : null };
+  }
+  if (input.kind === "paper-pdf") {
+    const res = (await httpGet(root, `/api/digest/${encodeURIComponent(input.recId)}/pdf`, PDF_TIMEOUT_MS)) as {
+      path?: unknown;
+    } | null;
+    const abs = typeof res?.path === "string" ? res.path : "";
+    return { path: abs && isFile(abs) ? linkPath(root, abs) : null };
+  }
+  const res = (await httpGet(root, `/api/sources/${encodeURIComponent(input.sourceId)}`)) as {
+    files?: Array<{ raw_path?: unknown }>;
+  } | null;
+  // files 按 version 升序，最后一条是最新原件（同 app/notes/attachments.py 的 _latest_file）
+  const rawPath = res?.files?.at(-1)?.raw_path;
+  const dataDir = kbDataDir(root);
+  const abs =
+    typeof rawPath === "string" && rawPath && !isAbsolute(rawPath)
+      ? inside(dataDir, resolve(dataDir, rawPath))
+      : null;
+  return { path: abs && isFile(abs) ? linkPath(root, abs) : null };
 }
 
 /** 本地文件路径入库：面板无文件选择器，用户给路径，server 端读文件 multipart 上传。 */

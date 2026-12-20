@@ -134,6 +134,117 @@ def test_figure_extraction_skips_full_caption_pages(tmp_path, monkeypatch):
     assert not out["items"]
 
 
+def test_figures_api_reports_cache_dir(client):
+    """就绪的图列表带上缓存目录的绝对路径（Paseo 插件据此用内置文件查看器打开原图）。"""
+    import fitz
+
+    from app.core import db
+    from app.discovery import figures
+
+    db.x("INSERT INTO papers(id, external_id, origin, title) VALUES (?,?,?,?)",
+         ("p-fig", "figure-api", "manual", "Figure API"))
+    db.x("INSERT INTO recommendations(id, run_id, paper_id, ts) VALUES (?,?,?,?)",
+         ("rec-fig", "run-fig", "p-fig", "2026-01-01T00:00:00"))
+    cache_dir = figures.dir_of("figure-api")
+    cache_dir.mkdir(parents=True)
+    fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 30)).save(str(cache_dir / "image-0.png"))
+    figures._write_manifest("figure-api", {
+        "status": "ready", "extractor": figures._EXTRACTOR_VERSION,
+        "items": [{"kind": "image", "page": 1, "caption": "Figure 1: overview",
+                   "filename": "image-0.png", "width": 40, "height": 30}],
+    })
+
+    out = client.get("/api/digest/rec-fig/figures").json()
+
+    assert out["status"] == "ready"
+    assert out["dir"] == str(cache_dir)
+    assert out["items"][0]["url"].endswith("/figures/file/image-0.png")
+
+
+def _recommend(client, paper_id: str, external_id: str, pdf_url: str, rec_id: str):
+    from app.core import db
+
+    db.x("INSERT INTO papers(id, external_id, origin, title, pdf_url) VALUES (?,?,?,?,?)",
+         (paper_id, external_id, "arxiv", f"Paper {external_id}", pdf_url))
+    db.x("INSERT INTO recommendations(id, run_id, paper_id, ts) VALUES (?,?,?,?)",
+         (rec_id, f"run-{rec_id}", paper_id, "2026-01-01T00:00:00"))
+
+
+def test_paper_pdf_is_downloaded_once_into_cache(client, monkeypatch):
+    """未入库的论文：按需下载到缓存，之后直接用缓存；文件名即 external_id（标签页标题）。"""
+    import httpx
+
+    from app.discovery import pdf_cache
+
+    _recommend(client, "p-pdf", "2401.33333", "https://arxiv.org/pdf/2401.33333", "rec-pdf")
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        assert "AgenticKnowledgeBase" in kwargs["headers"]["User-Agent"]
+        return httpx.Response(200, content=b"%PDF-1.4 fake", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(pdf_cache.httpx, "get", fake_get)
+    monkeypatch.setattr(pdf_cache.arxiv, "_throttle", lambda: None)
+
+    cached = pdf_cache.cache_path("2401.33333")
+
+    assert client.get("/api/digest/rec-pdf/pdf").json() == {"path": str(cached)}
+    assert cached.name == "2401.33333.pdf"
+    assert cached.read_bytes().startswith(b"%PDF")
+    assert calls == ["https://arxiv.org/pdf/2401.33333"]
+    # 第二次不再下载
+    assert client.get("/api/digest/rec-pdf/pdf").json() == {"path": str(cached)}
+    assert len(calls) == 1
+    assert not list(cached.parent.glob("*.tmp")), "临时文件不残留"
+
+
+def test_paper_pdf_prefers_ingested_source_file(client, monkeypatch):
+    """已入库的论文：给来源原件，不下载。"""
+    import fitz
+
+    from app.discovery import pdf_cache
+
+    doc = fitz.open()
+    doc.new_page()
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    prepared = pipeline.prepare(pdf_bytes, "2401.44444.pdf", "paper",
+                                external_id="2401.44444", url="https://arxiv.org/abs/2401.44444")
+    pipeline.run_ingest(prepared["source_id"], prepared["parsed"])
+    _recommend(client, "p-ing", "2401.44444", "https://arxiv.org/pdf/2401.44444", "rec-ing")
+
+    def no_download(url):
+        raise AssertionError(f"must not download, the source file exists: {url}")
+
+    monkeypatch.setattr(pdf_cache, "_download", no_download)
+
+    out = client.get("/api/digest/rec-ing/pdf").json()
+
+    assert out["path"].endswith("/2401.44444.pdf")
+    assert "/notes/" in out["path"]
+    assert not pdf_cache.cache_path("2401.44444").exists()
+
+
+def test_paper_pdf_errors(client, monkeypatch):
+    """下载失败 → 502；没有 PDF 地址 / 推荐不存在 → 404。"""
+    from app.discovery import pdf_cache
+
+    _recommend(client, "p-fail", "2401.55555", "https://arxiv.org/pdf/2401.55555", "rec-fail")
+    _recommend(client, "p-nopdf", "2401.66666", "", "rec-nopdf")
+
+    def not_a_pdf(url):
+        raise ValueError("下载内容不是 PDF")
+
+    monkeypatch.setattr(pdf_cache, "_download", not_a_pdf)
+
+    failed = client.get("/api/digest/rec-fail/pdf")
+    assert failed.status_code == 502
+    assert "下载内容不是 PDF" in failed.json()["detail"]
+    assert client.get("/api/digest/rec-nopdf/pdf").status_code == 404
+    assert client.get("/api/digest/rec-missing/pdf").status_code == 404
+
+
 def test_digest_run_and_feedback():
     # 造兴趣画像：先入一篇 LLM 对齐相关笔记
     res = pipeline.prepare(b"# LLM\n\nlarge language model alignment reward.\n", "seed.md")

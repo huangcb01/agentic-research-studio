@@ -4,7 +4,8 @@ import { openExternalUrl, useRpc, useWorkspace, type PluginWorkspacePanelProps }
 import { TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
-import { kbIngestPath, kbWebBase } from "../shared/kb";
+import { kbIngestPath, kbFilePath, kbWebBase } from "../shared/kb";
+import { FileLink, opensInFileTab, useFileLinkPress } from "./kb-file";
 import { card, chipBtn, chipText, inputStyle, muted, sectionTitle, useKbApi } from "./kb-ui";
 
 interface SrcRow {
@@ -45,6 +46,8 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
   const api = useKbApi(repo);
   const ingestPathRpc = useRpc(kbIngestPath);
   const webBaseRpc = useRpc(kbWebBase);
+  const filePathRpc = useRpc(kbFilePath);
+  const fileLink = useFileLinkPress();
 
   const [sel, setSel] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -95,6 +98,13 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
   const hlQ = useQuery({
     queryKey: ["kb-source-hl", repo, sel],
     queryFn: () => api(`/api/sources/${encodeURIComponent(sel as string)}/highlights`) as Promise<{ highlights: HlRow[] }>,
+    enabled: !!repo && !!sel,
+    staleTime: 60_000,
+  });
+  // 原件在磁盘上的位置（Paseo 文件标签页打开用）
+  const fileQ = useQuery({
+    queryKey: ["kb-source-file-path", repo, sel],
+    queryFn: () => filePathRpc({ kind: "source-file", repo: repo as string, sourceId: sel as string }),
     enabled: !!repo && !!sel,
     staleTime: 60_000,
   });
@@ -164,7 +174,11 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
     const segs: SegRow[] = (segsQ.data as { segments?: SegRow[] } | undefined)?.segments ?? [];
     const hls: HlRow[] = (hlQ.data as { highlights?: HlRow[] } | undefined)?.highlights ?? [];
     const hlSeqs = new Set(hls.map((h) => h.seq));
+    const file = fileQ.data?.path ?? null;
+    // 桌面端用 Paseo 文件标签页（PDF 走本插件的 PDF 面板）；
+    // 显示不了的类型、拿不到磁盘路径或宿主没接住 → 系统浏览器
     const openFileUrl = async () => {
+      if (file && opensInFileTab(file) && (await fileLink.press(file))) return;
       try {
         const { base } = await webBaseRpc({ repo: repo as string });
         await openExternalUrl(`${base}/api/sources/${encodeURIComponent(sel)}/file?inline=1`);
@@ -256,6 +270,11 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
             <Text style={chipText(c)}>刷新</Text>
           </Pressable>
         </View>
+
+        {/* 桌面端「原件 ↗」已直接开文件标签页；这条链接是各平台都可点的同一入口 */}
+        {file && opensInFileTab(file) && (
+          <FileLink label="在文件标签页打开原件（Paseo 内置查看器）" path={file} />
+        )}
 
         <Text style={sectionTitle(c)}>BibTeX</Text>
         <View style={card(c)}>
@@ -446,6 +465,7 @@ export function KbSourcesPanel({ theme, layout, workspaceId }: PluginWorkspacePa
             </View>
           </>
         )}
+        {fileLink.anchor}
       </ScrollView>
     );
   }
