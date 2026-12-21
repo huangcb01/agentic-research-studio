@@ -118,7 +118,8 @@ data/
 
 本仓库通过 `git subtree --squash` 集成了 `third_party/aris` 与 `third_party/superaris`（后者已作为 editable 依赖纳入 `.venv`），科研课题集中存放在 `projects/<课题名>/`（默认被主仓库 `.gitignore` 忽略，互不污染）。
 
-通过配套 CLI `kb-research` 一键完成课题初始化、MCP 读写打通与 SuperARIS 启动：
+- **免敲命令（推荐）**：项目内置 skill `.agents/skills/superaris-research/SKILL.md`，在 Paseo 对话框直接用自然语言或输入 `/superaris <指令>`（如 `/superaris 新建课题 llm-kv-cache`、`/superaris 查看课题进展`）即可由 agent 代跑。
+- **手动 CLI**：也可直接运行配套命令 `kb-research`：
 
 ```bash
 # 1. 创建课题目录，自动写入 Claude (.mcp.json) / Codex (.codex/config.toml) 的 kb MCP 与协作指引

@@ -182,3 +182,20 @@ def test_mcp_ingest_arxiv_id_support(kb_env, monkeypatch):
     assert row["authors"] == "Alice; Bob"
     assert row["external_id"] == "2501.12345"
     assert row["type"] == "paper"
+
+
+def test_project_skill_and_paseo_slash_command_present():
+    from app import research_bridge as rb
+
+    root = rb.repo_root()
+    skill_md = root / ".agents" / "skills" / "superaris-research" / "SKILL.md"
+    assert skill_md.is_file()
+    skill_text = skill_md.read_text(encoding="utf-8")
+    assert skill_text.startswith("---\nname: superaris-research\n")
+    assert "kb-research" in skill_text
+    assert "third_party/aris" in skill_text
+
+    client_tsx = (root / "tools" / "paseo-kb" / "index.client.tsx").read_text(encoding="utf-8")
+    assert 'name: "superaris"' in client_tsx
+    assert ".agents/skills/superaris-research/SKILL.md" in client_tsx
+

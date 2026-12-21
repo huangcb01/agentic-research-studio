@@ -17,7 +17,8 @@
    - 所有 section 常驻挂载（display 切换）：切换零延迟，雷达问答/入库中状态不丢；
    - 面板内「论文雷达 / 来源 / 笔记 / 分类 / 搜索 / 体检 / 设置 / 任务 / 总览」切换，激活 section 与选中笔记经 `useTabState` 持久化；
    - Agent composer 支持 `/research <问题>`，向当前 agent 注入深度研究 skill，由 agent 使用知识库 MCP 和可用网络工具完成研究并写入研究笔记；
-   - AI 论文深度研究 skill 位于工作区 `.agents/skills/ai-paper-research/`，包含来源规则、检索参考、综述流程和可复用脚本；
+   - Agent composer 支持 `/superaris [指令]`，向当前 agent 注入 `.agents/skills/superaris-research/SKILL.md`，由 agent 自动代跑 `kb-research` 管理 `projects/` 课题、校验 KB MCP 打通、查看 SuperARIS 进展/看板/用量及启动多 agent 工作台；
+   - AI 论文深度研究 skill 位于工作区 `.agents/skills/ai-paper-research/`，SuperARIS / ARIS 课题管理 skill 位于 `.agents/skills/superaris-research/`；
    - **总览 section**：数据源 `python -m app.kbstat`（不依赖 uvicorn 运行）：服务探活 / 来源·笔记·片段·分类计数 / 同步冲突 / 最新论文雷达 Top5 / 最近任务 / 最近事件；30s 自动刷新 + 手动刷新；
    - **论文雷达 section**：
      - 最新论文雷达推荐：评分 / 标题 / 作者 / TL;DR / 推荐理由，60s 自动刷新；

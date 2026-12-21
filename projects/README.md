@@ -7,6 +7,9 @@
 
 ## 快速开始
 
+- **自然语言 / Paseo（推荐）**：直接对 agent 说“新建课题 xxx / 检查课题联通 / 查看课题进展 / 启动 SuperARIS”，或在 Paseo 输入 `/superaris <指令>`（对应项目 skill `.agents/skills/superaris-research/SKILL.md`）。
+- **手动命令**：
+
 ```bash
 # 1. 初始化课题目录并注入 KB MCP 与协作指引
 uv run kb-research init my-topic

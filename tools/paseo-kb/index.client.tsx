@@ -61,11 +61,29 @@ export default function contribute(client: PluginClientContext) {
       openPanel("kb-panel", { location: "explorer" });
     },
   });
+  const superarisCommand = client.addSlashCommand({
+    name: "superaris",
+    description: "管理 SuperARIS / ARIS 科研课题并与知识库打通",
+    argumentHint: "[指令，如：新建课题 xxx / 检查联通 / 查看进展 / 启动课题]",
+    context: "agent",
+    async onSubmit({ args, agent, paseo }) {
+      const request = args.trim();
+      const lines = [
+        "请读取并遵循当前工作区的 .agents/skills/superaris-research/SKILL.md 处理下面的 SuperARIS / ARIS 课题请求。",
+        "优先代用户执行 uv run kb-research 相关命令，不要让用户手动敲命令；涉及启动工作台或上游子树同步前先展示计划并等待确认。",
+        request
+          ? `用户请求：${request}`
+          : "用户未附加具体指令：请先列出当前 projects/ 下的课题并检查环境与 KB MCP 状态，然后简要说明可执行的操作。",
+      ];
+      await paseo.agents.ref(agent.id).send(lines.join("\n"));
+    },
+  });
   return () => {
     pdfPanel();
     notePanel();
     panel();
     attach();
     researchCommand();
+    superarisCommand();
   };
 }
