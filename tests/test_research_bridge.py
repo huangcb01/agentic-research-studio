@@ -198,4 +198,123 @@ def test_project_skill_and_paseo_slash_command_present():
     client_tsx = (root / "tools" / "paseo-kb" / "index.client.tsx").read_text(encoding="utf-8")
     assert 'name: "superaris"' in client_tsx
     assert ".agents/skills/superaris-research/SKILL.md" in client_tsx
+    assert 'id: "kb-research"' in client_tsx
+
+
+def test_init_project_git_init_and_project_status_aggregation(tmp_path, capsys, monkeypatch):
+    from datetime import UTC, datetime
+
+    from app import research_bridge as rb
+
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "app").mkdir(parents=True)
+    (fake_repo / "app" / "mcp.py").write_text("# stub\n", encoding="utf-8")
+    (fake_repo / ".env").write_text("KB_DATA_DIR=data\nKB_MCP_WRITABLE=1\n", encoding="utf-8")
+    monkeypatch.delenv("KB_DATA_DIR", raising=False)
+    monkeypatch.delenv("KB_MCP_WRITABLE", raising=False)
+    monkeypatch.delenv("KB_MCP_TOKEN", raising=False)
+
+    # 1. init_project 支持可选 --git-init 且幂等
+    res1 = rb.init_project("alpha-study", title="Alpha 研究", git_init=True, root=fake_repo)
+    proj = Path(res1["project"])
+    assert res1["name"] == "alpha-study"
+    assert res1["has_git"] is True
+    assert res1["git_initialized"] is True
+    assert (proj / ".git").exists()
+
+    res2 = rb.init_project("alpha-study", title="Alpha 研究", git_init=True, root=fake_repo)
+    assert res2["has_git"] is True
+    assert res2["git_initialized"] is False
+
+    # 2. 构造最小 SuperARIS 记录（handles/reports/runs + 交接文档 + research-wiki）
+    now_iso = datetime.now(UTC).isoformat()
+    wb = proj / ".aris" / "workbench"
+    (wb / "handles").mkdir(parents=True)
+    (wb / "reports" / "t1").mkdir(parents=True)
+    (proj / ".aris" / "runs").mkdir(parents=True)
+    (proj / "research-wiki").mkdir(parents=True)
+
+    (wb / "handles" / "t1.json").write_text(
+        json.dumps(
+            {
+                "stage": "experiment",
+                "owner_role": "main",
+                "worker_role": "engineer",
+                "active": True,
+                "wait_for": "baseline benchmark table",
+                "next_authorized": "review results",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (wb / "reports" / "t1" / "001.json").write_text(
+        json.dumps(
+            {
+                "time": now_iso,
+                "outcome": "reply",
+                "message": "baseline finished, OOM on large batch",
+                "question": "Switch batch size to 16 or use gradient checkpointing?",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (proj / ".aris" / "runs" / "run-01.json").write_text(
+        json.dumps(
+            {
+                "run_id": "run-01",
+                "updated": now_iso,
+                "phases": [
+                    {"phase": "lit", "status": "accepted"},
+                    {"phase": "experiment", "status": "running"},
+                ],
+                "gates": {"novelty": {"verdict": "BLOCKED"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (proj / "RESEARCH_BRIEF.md").write_text("# Brief\n", encoding="utf-8")
+    (proj / "research-wiki" / "query_pack.md").write_text("# Query Pack\n", encoding="utf-8")
+
+    # 3. list_projects 返回标题、git 标志与实时告警摘要
+    listed = rb.list_projects(root=fake_repo)
+    assert len(listed) == 1
+    row = listed[0]
+    assert row["name"] == "alpha-study"
+    assert row["title"] == "Alpha 研究"
+    assert row["has_git"] is True
+    assert row["has_research_wiki"] is True
+    assert row["active_tasks"] == 1
+    assert row["attention_count"] == 2  # 1 question action + 1 blocked gate
+    assert row["recent_reports"] == 1
+    assert row["runs_count"] == 1
+
+    # 4. project_status 聚合 board / offline doctor / docs / kb_status
+    st = rb.project_status("alpha-study", hours=24, include_usage=False, root=fake_repo)
+    assert st["name"] == "alpha-study"
+    assert st["title"] == "Alpha 研究"
+    assert st["kb_status"]["kb_mcp_ready"] is True
+    assert st["kb_status"]["codex_ready"] is True
+    assert st["kb_status"]["instructions_ready"] is True
+    assert st["kb_status"]["has_git"] is True
+    assert st["board"] is not None
+    assert len(st["board"]["tasks"]) == 1
+    assert len(st["board"]["runs"]) == 1
+    assert st["board"]["runs"][0]["blocked_gates"] == ["novelty"]
+    assert st["board"]["brief"]["actions"][0]["kind"] == "question"
+    assert st["doctor"] is not None
+    assert st["doctor"]["offline"] is True
+    assert st["usage"] is None
+    doc_rels = {d["relpath"] for d in st["docs"]}
+    assert "RESEARCH_BRIEF.md" in doc_rels
+    assert "KB_INTEGRATION.md" in doc_rels
+    assert "research-wiki/query_pack.md" in doc_rels
+
+    # 5. CLI `status --json --no-usage` 离线冒烟
+    monkeypatch.setattr(rb, "repo_root", lambda start=None: fake_repo)
+    rc = rb.main(["status", "alpha-study", "--no-usage", "--json"])
+    assert rc == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["name"] == "alpha-study"
+    assert cli_out["board"]["brief"]["actions"][0]["kind"] == "question"
+
 

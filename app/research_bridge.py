@@ -12,13 +12,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _KB_BLOCK_BEGIN = "<!-- Agentic KB integration: begin -->"
 _KB_BLOCK_END = "<!-- Agentic KB integration: end -->"
@@ -267,13 +271,33 @@ def _upsert_instruction_file(path: Path) -> str:
     return "created"
 
 
-def init_project(target: str, *, title: str = "", root: Path | None = None) -> dict[str, Any]:
+def init_project(
+    target: str,
+    *,
+    title: str = "",
+    git_init: bool = False,
+    root: Path | None = None,
+) -> dict[str, Any]:
     """初始化课题目录并写入 KB MCP 配置与 ARIS 角色指引。"""
     base = (root or repo_root()).resolve()
     cfg = read_kb_env(base)
     project = resolve_project_dir(target, base)
     project.mkdir(parents=True, exist_ok=True)
     proj_title = title.strip() or project.name
+
+    git_initialized = False
+    if git_init and not (project / ".git").exists():
+        proc = subprocess.run(
+            ["git", "init"],
+            cwd=str(project),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+            raise RuntimeError(f"git init 失败：{detail}")
+        git_initialized = True
 
     mcp_json = _upsert_mcp_json(project, cfg)
     codex_toml, codex_status = _upsert_codex_toml(project, cfg)
@@ -287,14 +311,225 @@ def init_project(target: str, *, title: str = "", root: Path | None = None) -> d
 
     return {
         "project": str(project),
+        "name": project.name,
         "title": proj_title,
         "aris_repo": str(aris_repo(base)),
         "writable": cfg.writable,
+        "has_git": (project / ".git").exists(),
+        "git_initialized": git_initialized,
         "mcp_json": str(mcp_json),
         "codex_toml": str(codex_toml),
         "codex_status": codex_status,
         "integration_doc": str(doc_path),
         "instructions": instructions,
+    }
+
+
+_KB_DOC_TITLE_RE = re.compile(r"^#\s+Agentic Knowledge Base 接入指南（(.+?)）\s*$")
+
+
+def _extract_project_title(project: Path) -> str:
+    doc = project / "KB_INTEGRATION.md"
+    if doc.is_file():
+        try:
+            first_line = doc.read_text(encoding="utf-8", errors="ignore").splitlines()[0].strip()
+            match = _KB_DOC_TITLE_RE.match(first_line)
+            if match and match.group(1).strip():
+                return match.group(1).strip()
+        except (OSError, IndexError) as exc:
+            logger.debug("读取课题标题失败 %s: %s", doc, exc)
+    return project.name
+
+
+def _collect_project_docs(project: Path, base: Path) -> list[dict[str, Any]]:
+    """收集课题目录下常用的交接、KB、指引与 research-wiki Markdown 文档。"""
+    project_res = project.resolve()
+    base_res = base.resolve()
+    docs: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add_doc(path: Path, category: str) -> None:
+        try:
+            resolved = path.resolve()
+            if not resolved.is_relative_to(project_res) or not resolved.is_file():
+                return
+            rel = resolved.relative_to(project_res).as_posix()
+            if rel in seen:
+                return
+            seen.add(rel)
+            st = resolved.stat()
+            repo_rel = (
+                resolved.relative_to(base_res).as_posix()
+                if resolved.is_relative_to(base_res)
+                else None
+            )
+            docs.append(
+                {
+                    "relpath": rel,
+                    "repo_relpath": repo_rel,
+                    "path": str(resolved),
+                    "category": category,
+                    "modified_at": datetime.fromtimestamp(st.st_mtime, UTC).isoformat(),
+                    "size": st.st_size,
+                }
+            )
+        except (OSError, ValueError) as exc:
+            logger.debug("跳过无法读取的课题文档 %s: %s", path, exc)
+
+    for rel, category in (
+        ("RESEARCH_BRIEF.md", "handoff"),
+        ("NEXT_SESSION.md", "handoff"),
+        ("HANDOFF.md", "handoff"),
+        ("KB_INTEGRATION.md", "kb"),
+        ("CLAUDE.md", "instructions"),
+        ("AGENTS.md", "instructions"),
+        ("GEMINI.md", "instructions"),
+    ):
+        add_doc(project_res / rel, category)
+
+    wiki_dir = project_res / "research-wiki"
+    if wiki_dir.is_dir():
+        wiki_candidates: list[tuple[float, Path]] = []
+        for md_file in wiki_dir.glob("*.md"):
+            try:
+                resolved = md_file.resolve()
+                if resolved.is_relative_to(project_res) and resolved.is_file():
+                    wiki_candidates.append((resolved.stat().st_mtime, resolved))
+            except (OSError, ValueError) as exc:
+                logger.debug("跳过 wiki 文件 %s: %s", md_file, exc)
+        wiki_candidates.sort(key=lambda pair: pair[0], reverse=True)
+        for _, md_file in wiki_candidates[:16]:
+            add_doc(md_file, "wiki")
+
+    return docs
+
+
+def _safe_board_summary(project: Path) -> dict[str, Any]:
+    """轻量读取 SuperARIS 看板摘要字段，异常不中断列表展示。"""
+    try:
+        from superaris import board as sa_board
+
+        data = sa_board.collect(project, hours=24)
+        brief = data.get("brief") or {}
+        actions = brief.get("actions") or []
+        runs = data.get("runs") or []
+        tasks = data.get("tasks") or []
+        blocked_gates = sum(len(r.get("blocked_gates") or []) for r in runs if isinstance(r, dict))
+        attention = (
+            sum(1 for a in actions if isinstance(a, dict) and a.get("kind") in {"unknown", "question", "blocked"})
+            + len(brief.get("inspect_roles") or [])
+            + blocked_gates
+        )
+        return {
+            "active_tasks": sum(1 for t in tasks if isinstance(t, dict) and t.get("active")),
+            "attention_count": attention,
+            "recent_reports": len(brief.get("recent") or []),
+            "runs_count": len(runs),
+            "memory_files": len(data.get("memory") or []),
+            "board_error": None,
+        }
+    except Exception as exc:
+        logger.warning("读取课题 %s SuperARIS 摘要失败: %s", project, exc)
+        return {
+            "active_tasks": 0,
+            "attention_count": 0,
+            "recent_reports": 0,
+            "runs_count": 0,
+            "memory_files": 0,
+            "board_error": str(exc),
+        }
+
+
+def project_status(
+    target: str,
+    *,
+    hours: float = 24.0,
+    include_usage: bool = True,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """聚合单个课题的 KB 接入状态、SuperARIS 看板/简报、离线诊断、用量与交接文档。"""
+    base = (root or repo_root()).resolve()
+    cfg = read_kb_env(base)
+    project = resolve_project_dir(target, base)
+    if not project.is_dir():
+        raise ValueError(f"课题目录不存在：{project}")
+
+    codex_file = project / ".codex" / "config.toml"
+    codex_ready = False
+    if codex_file.is_file():
+        try:
+            codex_ready = "[mcp_servers.kb]" in codex_file.read_text(encoding="utf-8", errors="ignore")
+        except OSError as exc:
+            logger.debug("读取 %s 失败: %s", codex_file, exc)
+
+    inst_ready = (project / "KB_INTEGRATION.md").is_file()
+    if inst_ready:
+        for fname in _INSTRUCTION_FILES:
+            inst_path = project / fname
+            if not inst_path.is_file():
+                inst_ready = False
+                break
+            try:
+                if _KB_BLOCK_BEGIN not in inst_path.read_text(encoding="utf-8", errors="ignore"):
+                    inst_ready = False
+                    break
+            except OSError as exc:
+                logger.debug("读取 %s 失败: %s", inst_path, exc)
+                inst_ready = False
+                break
+
+    kb_status = {
+        "kb_mcp_ready": (project / ".mcp.json").is_file() and (project / "KB_INTEGRATION.md").is_file(),
+        "codex_ready": codex_ready,
+        "instructions_ready": inst_ready,
+        "writable": cfg.writable,
+        "has_git": (project / ".git").exists(),
+        "superaris_bound": (project / ".aris" / "workbench" / "launch.json").is_file(),
+        "has_research_wiki": (project / "research-wiki").is_dir(),
+    }
+
+    errors: dict[str, str] = {}
+    board_data: dict[str, Any] | None = None
+    try:
+        from superaris import board as sa_board
+
+        board_data = sa_board.collect(project, hours=hours)
+    except Exception as exc:
+        logger.warning("读取课题 %s board 失败: %s", project, exc)
+        errors["board"] = str(exc)
+
+    doctor_data: dict[str, Any] | None = None
+    try:
+        from superaris import doctor as sa_doctor
+
+        doctor_data = sa_doctor.collect(project, offline=True)
+    except Exception as exc:
+        logger.warning("读取课题 %s offline doctor 失败: %s", project, exc)
+        errors["doctor"] = str(exc)
+
+    usage_data: dict[str, Any] | None = None
+    if include_usage:
+        try:
+            from superaris import usage as sa_usage
+
+            usage_data = sa_usage.collect(project, hours=hours)
+        except Exception as exc:
+            logger.warning("读取课题 %s usage 失败: %s", project, exc)
+            errors["usage"] = str(exc)
+
+    return {
+        "project": str(project),
+        "name": project.name,
+        "title": _extract_project_title(project),
+        "repo_root": str(base),
+        "aris_repo": str(aris_repo(base)),
+        "hours": hours,
+        "kb_status": kb_status,
+        "board": board_data,
+        "doctor": doctor_data,
+        "usage": usage_data,
+        "docs": _collect_project_docs(project, base),
+        "errors": errors,
     }
 
 
@@ -307,13 +542,17 @@ def list_projects(root: Path | None = None) -> list[dict[str, Any]]:
     for child in sorted(p_root.iterdir(), key=lambda p: p.name):
         if not child.is_dir() or child.name.startswith("."):
             continue
+        summary = _safe_board_summary(child)
         rows.append(
             {
                 "name": child.name,
+                "title": _extract_project_title(child),
                 "path": str(child),
                 "kb_mcp_ready": (child / ".mcp.json").is_file() and (child / "KB_INTEGRATION.md").is_file(),
                 "superaris_bound": (child / ".aris" / "workbench" / "launch.json").is_file(),
                 "has_research_wiki": (child / "research-wiki").is_dir(),
+                "has_git": (child / ".git").exists(),
+                **summary,
             }
         )
     return rows
@@ -576,6 +815,7 @@ def main(argv: list[str] | None = None) -> int:
     p_init = sub.add_parser("init", help="在 projects/<课题名>/ 创建课题目录并注入 KB MCP 与协作指引")
     p_init.add_argument("project", help="课题名（落在 projects/<课题名>/）或显式路径")
     p_init.add_argument("--title", default="", help="课题标题（默认使用目录名）")
+    p_init.add_argument("--git-init", action="store_true", help="在课题目录内初始化独立 Git 仓库")
     p_init.add_argument("--json", action="store_true", help="输出 JSON")
 
     p_start = sub.add_parser("start", help="自动绑定 third_party/aris 并启动 SuperARIS（其余参数原样透传）")
@@ -589,6 +829,12 @@ def main(argv: list[str] | None = None) -> int:
     p_list = sub.add_parser("list", help="列出 projects/ 下的课题目录及打通状态")
     p_list.add_argument("--json", action="store_true", help="输出 JSON")
 
+    p_status = sub.add_parser("status", help="聚合读取单个课题的看板、离线诊断、用量与文档状态")
+    p_status.add_argument("project", help="课题名（落在 projects/<课题名>/）或显式路径")
+    p_status.add_argument("--hours", type=float, default=24.0, help="简报/用量统计时间窗口（小时，默认 24）")
+    p_status.add_argument("--no-usage", action="store_true", help="跳过本地用量扫描")
+    p_status.add_argument("--json", action="store_true", help="输出 JSON")
+
     sub.add_parser("superaris", help="自动绑定 third_party/aris 后透传任意命令给 superaris CLI（如 brief/board/向导）")
 
     # start 需要把未知 flags（如 --plan / --host / --preset）原样透传给 superaris
@@ -599,13 +845,20 @@ def main(argv: list[str] | None = None) -> int:
 
         parsed = parser.parse_args(raw)
         if parsed.command == "init":
-            res = init_project(parsed.project, title=parsed.title, root=root)
+            res = init_project(
+                parsed.project,
+                title=parsed.title,
+                git_init=parsed.git_init,
+                root=root,
+            )
             if parsed.json:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
             else:
                 mode = "读写" if res["writable"] else "只读（在 .env 设 KB_MCP_WRITABLE=1 可开启写入）"
                 print(f"已初始化课题: {res['project']}")
                 print(f"- KB MCP 模式 : {mode}")
+                if res["has_git"]:
+                    print(f"- 独立 Git 仓库: {'新建' if res['git_initialized'] else '已存在'}")
                 print(f"- Claude MCP  : {res['mcp_json']}")
                 print(f"- Codex MCP   : {res['codex_toml']} ({res['codex_status']})")
                 print(f"- 协作指南    : {res['integration_doc']}")
@@ -636,9 +889,41 @@ def main(argv: list[str] | None = None) -> int:
                         flags.append("superaris")
                     if row["has_research_wiki"]:
                         flags.append("wiki")
+                    if row.get("has_git"):
+                        flags.append("git")
+                    if row.get("attention_count"):
+                        flags.append(f"待处理:{row['attention_count']}")
+                    elif row.get("active_tasks"):
+                        flags.append(f"进行中:{row['active_tasks']}")
                     print(f"- {row['name']} ({', '.join(flags)}) -> {row['path']}")
             return 0
-    except ValueError as e:
+
+        if parsed.command == "status":
+            res = project_status(
+                parsed.project,
+                hours=parsed.hours,
+                include_usage=not parsed.no_usage,
+                root=root,
+            )
+            if parsed.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                kb_st = res["kb_status"]
+                board = res.get("board") or {}
+                brief = board.get("brief") or {}
+                print(f"课题: {res['title']} ({res['name']})")
+                print(f"- 路径      : {res['project']}")
+                print(
+                    f"- KB MCP    : {'就绪' if kb_st['kb_mcp_ready'] else '未就绪'}"
+                    f" ({'读写' if kb_st['writable'] else '只读'})"
+                )
+                print(
+                    f"- 任务/简报 : 活跃等待 {sum(1 for t in (board.get('tasks') or []) if t.get('active'))} · "
+                    f"待跟进 {len(brief.get('actions') or [])} · 近 {res['hours']:g}h 报告 {len(brief.get('recent') or [])}"
+                )
+                print(f"- 文档数量  : {len(res['docs'])}")
+            return 0
+    except (ValueError, RuntimeError) as e:
         print(f"错误：{e}", file=sys.stderr)
         return 2
 

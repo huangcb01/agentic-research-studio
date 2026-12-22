@@ -19,6 +19,14 @@ import {
   webBaseRpc,
 } from "./server/kb";
 import {
+  cleanupBoardServers,
+  researchBoardUrl,
+  researchDoctor,
+  researchInit,
+  researchList,
+  researchStatus,
+} from "./server/research";
+import {
   kbApi,
   kbEnsureService,
   kbExportFile,
@@ -36,6 +44,13 @@ import {
   kbStage,
   kbWebBase,
 } from "./shared/kb";
+import {
+  kbResearchBoardUrl,
+  kbResearchDoctor,
+  kbResearchInit,
+  kbResearchList,
+  kbResearchStatus,
+} from "./shared/research";
 
 export default function contribute(server: PluginServerContext) {
   // ① KB 工作区的 agent 自动注入 stdio MCP（token 门控）+ 工具预批准
@@ -61,7 +76,14 @@ export default function contribute(server: PluginServerContext) {
   server.handle(kbEnsureService, ensureService);
   // ⑥ 磁盘文件定位（Paseo 文件标签页打开图片 / PDF 原件）
   server.handle(kbFilePath, filePath);
+  // ⑦ SuperARIS / ARIS 科研课题可视化与看板桥接
+  server.handle(kbResearchList, researchList);
+  server.handle(kbResearchInit, researchInit);
+  server.handle(kbResearchStatus, researchStatus);
+  server.handle(kbResearchDoctor, researchDoctor);
+  server.handle(kbResearchBoardUrl, researchBoardUrl);
   return () => {
+    cleanupBoardServers();
     unregisterHook();
   };
 }

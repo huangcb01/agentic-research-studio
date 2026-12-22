@@ -58,7 +58,7 @@ export function registerHook(server: PluginServerContext): () => void {
           kb: {
             type: "stdio" as const,
             command: "uv",
-            args: ["run", "python", "-m", "app.mcp"],
+            args: ["--directory", repo, "run", "python", "-m", "app.mcp"],
             env,
             alwaysLoad: true,
           },

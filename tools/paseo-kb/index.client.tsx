@@ -2,6 +2,7 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { KbExplorerPanel } from "./client/kb-explorer";
 import { KbNotePanel } from "./client/kb-note-panel";
 import { KbPdfPanel } from "./client/kb-pdf-panel";
+import { KbResearchPanel } from "./client/kb-research";
 import { requestNote } from "./client/kb-note-store";
 import { kbAttach } from "./shared/kb";
 
@@ -41,6 +42,15 @@ export default function contribute(client: PluginClientContext) {
       />
     ),
   });
+  // SuperARIS / ARIS 科研课题独立工作台面板：可在右侧边栏或主工作区标签页打开，
+  // 在知识库根目录显示全部课题总览，在 projects/<slug>/ 独立课题工作区自动锁定当前课题。
+  const researchPanel = client.addWorkspacePanel({
+    id: "kb-research",
+    title: "科研课题",
+    icon: "FlaskConical",
+    locations: ["workspace", "explorer"],
+    Component: KbResearchPanel,
+  });
   // 附件源：composer 里可搜索并附加 KB 笔记 / 来源文本快照
   const attach = client.addAttachmentSource(kbAttach);
   const researchCommand = client.addSlashCommand({
@@ -66,7 +76,7 @@ export default function contribute(client: PluginClientContext) {
     description: "管理 SuperARIS / ARIS 科研课题并与知识库打通",
     argumentHint: "[指令，如：新建课题 xxx / 检查联通 / 查看进展 / 启动课题]",
     context: "agent",
-    async onSubmit({ args, agent, paseo }) {
+    async onSubmit({ args, agent, paseo, openPanel }) {
       const request = args.trim();
       const lines = [
         "请读取并遵循当前工作区的 .agents/skills/superaris-research/SKILL.md 处理下面的 SuperARIS / ARIS 课题请求。",
@@ -76,12 +86,14 @@ export default function contribute(client: PluginClientContext) {
           : "用户未附加具体指令：请先列出当前 projects/ 下的课题并检查环境与 KB MCP 状态，然后简要说明可执行的操作。",
       ];
       await paseo.agents.ref(agent.id).send(lines.join("\n"));
+      openPanel("kb-research", { location: "explorer" });
     },
   });
   return () => {
     pdfPanel();
     notePanel();
     panel();
+    researchPanel();
     attach();
     researchCommand();
     superarisCommand();

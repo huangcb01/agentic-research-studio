@@ -5,12 +5,18 @@
 ## 能力
 
 1. **MCP 注入钩子**（`agent.create.before`）
-   - 工作区 cwd 在 KB 仓库内（向上找到 `app/mcp.py`）时，自动注入 `kb` stdio MCP server；
+   - 工作区 cwd 在 KB 仓库内或课题子目录 `projects/<slug>/` 内（向上找到 `app/mcp.py`）时，自动通过 `uv --directory <repo> run python -m app.mcp` 注入 `kb` stdio MCP server；
    - 从 KB `.env` 读 `KB_MCP_WRITABLE` / `KB_MCP_TOKEN`：个人模式只需显式开启 `KB_MCP_WRITABLE`，token 仅作为可选的外部 agent 进程间门控；
-   - 显式传 `PYTHONPATH`（仓库根）与 `KB_DATA_DIR`（.env 值绝对化），cwd 不受 provider 归一化影响；
+   - 显式传 `PYTHONPATH`（仓库根）与 `KB_DATA_DIR`（.env 值绝对化），cwd 不受 provider 归一化或子目录工作区影响；
    - `toolPolicy.preapproved` 在调用方已有条目之后追加全部 `kb_*` 工具（免逐次询问；写权限仍由 KB 侧 token 把关）。
 
-2. **知识库统一面板**（「知识库」tab，`locations: ["workspace", "explorer"]`）
+2. **科研课题工作台面板**（「科研课题」独立 tab，`id: "kb-research"`，`locations: ["workspace", "explorer"]`）
+   - **双视图自动切换**：在 KB 根目录打开时展示 `projects/` 全部课题总览（支持内联新建课题、可选初始化独立 Git 仓库、一键创建并进入课题工作区、全局体检）；在 `projects/<slug>/` 独立课题工作区打开时自动锁定到当前课题看板（可随时切回「← 全部课题」）；
+   - **独立课题工作区（1 课题 = 1 本地工作区）**：通过 Paseo SDK 创建 `cwd = projects/<slug>/` 的本地目录工作区（未独立 `git init` 时自动归组到 KB 项目下），实现课题文件、终端与会话隔离；
+   - **Paseo 原生三角色团队（全部默认 `antigravity/gemini-4-neon` / `full-access` / `thinking: high`）**：支持 `main` / `engineer` / `writer` 三角色一键拉起或单角色启动，实时显示 Paseo agent 运行/待审批/出错/空闲状态并一键跳转会话；
+   - **科研进度与决策闭环**：置顶展示待决策/受阻/投递待核与 24h 回报并支持「去主控拍板 ↗」；展示 `.aris/runs/*.json` 阶段进度、按阶段筛选的任务流水线、交接与 `research-wiki/*.md` 文档直开、离线/实时体检、Token 用量折叠区，以及一键在 Paseo 内嵌浏览器打开 SuperARIS 原生网页看板的兜底入口。
+
+3. **知识库统一面板**（「知识库」tab，`locations: ["workspace", "explorer"]`）
    - 两个位置都能打开：右侧边栏（Explorer）或主窗口「新建标签页」——按布局需要任选；
    - 3 个旧 tab（知识库/论文雷达/KB 笔记）已收敛为本面板，若还留着直接关闭；
    - 数据通道以本地 REST 为主；总览、雷达、笔记等只读路径在服务未运行时可回退 CLI，写操作会先静默启动本地后台；
