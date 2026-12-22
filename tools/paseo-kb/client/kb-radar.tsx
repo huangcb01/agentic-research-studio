@@ -75,8 +75,8 @@ function extractArxivId(it: RadarItem): string {
 // 优先在当前（本地）工作区内创建：workspaces.ref(workspaceId).agents.create，
 // 每次点击不新建工作区；工作区不可用时才回退顶层 cwd 创建（会新建工作区）。
 // 工作区目录 = KB 仓库 → 插件 agent.create 钩子自动注入 kb_* MCP（写门控由 KB .env 决定）；
-// provider/mode 配置与 KB 定时任务保持一致。
-const AGENT_PROVIDER = "opencode/newapi/qwen3.8-27b";
+// provider/mode 配置与 KB 定时任务保持一致（Antigravity Gemini 4 Neon）。
+const AGENT_PROVIDER = "antigravity/gemini-4-neon";
 
 function buildAgentPrompt(it: RadarItem, history: QaMsg[]): string {
   const sid = it.source_id ?? "";
@@ -342,9 +342,8 @@ function RadarItem({
       const opts = {
         config: {
           provider: AGENT_PROVIDER,
-          modeId: "build",
-          thinkingOptionId: "xhigh",
-          featureValues: { auto_accept: true },
+          modeId: "full-access",
+          thinkingOptionId: "high",
         },
         title: `论文问答 · ${(item.title ?? "无标题").slice(0, 40)}`,
         labels: { kb: "paper-qa" },

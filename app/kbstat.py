@@ -38,7 +38,7 @@ def snapshot() -> dict:
     notes_dir = paths.notes_dir()
     return {
         "version": __version__,
-        "llm_mode": "mock" if llm.is_mock_mode() else "api",
+        "llm_mode": llm.mode(),
         "embed_mode": settings.embed_mode,
         "is_primary": settings.is_primary,
         "data_dir": str(paths.data_dir()),

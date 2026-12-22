@@ -1,23 +1,50 @@
-"""LLM clients: OpenAI-compatible (strong / cheap) + deterministic MockLLM.
+"""LLM clients: OpenAI-compatible (strong / cheap), Antigravity (`agy`) CLI & MockLLM.
 
-Mock 模式：KB_LLM_STRONG_BASE_URL 为空或模型名以 "mock" 开头时启用。
-Mock 依据系统提示中的 "# agent: NAME" 标记返回确定性输出，
-保证无 API key 时全链路可跑通、可测试。
+- Mock 模式：KB_LLM_STRONG_BASE_URL 为空或模型名以 "mock" 开头时启用。
+  Mock 依据系统提示中的 "# agent: NAME" 标记返回确定性输出，
+  保证无 API key 时全链路可跑通、可测试。
+- agy 模式：BASE_URL 设为 "agy"（或 "agy:/path/to/agy"）时通过本机 `agy` CLI
+  的 headless stream-json 通道完成纯文本生成，复用 Antigravity 登录态与企业网关。
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx
 
 from app.config import settings
 
 log = logging.getLogger("kb.llm")
+
+_AGY_SETTINGS = json.dumps(
+    {"toolPermission": "strict", "allowNonWorkspaceAccess": False, "notifications": False},
+    separators=(",", ":"),
+)
+_AGY_PREAMBLE = (
+    "你现在运行在纯文本生成模式（知识库后台子任务）。"
+    "不要调用任何工具、不要读写文件、不要执行命令、不要输出额外开场白或元说明。"
+    "请严格按照 <system_instructions> 的要求（含输出格式、JSON/Markdown 标记与语言）直接给出最终回答。"
+)
+_AGY_PERMANENT_ERR_MARKERS = (
+    "invalid model",
+    "not recognized",
+    "authentication",
+    "not logged in",
+    "unauthorized",
+    "unauthenticated",
+    "forbidden",
+    "unknown flag",
+)
 
 
 @dataclass
@@ -34,15 +61,128 @@ class LLMResult:
     finish_reason: str | None = None
 
 
+def _is_agy_base_url(base_url: str) -> bool:
+    low = (base_url or "").strip().lower()
+    return low in ("agy", "agy:", "agy://", "antigravity") or low.startswith("agy:")
+
+
+def _resolve_agy_bin(base_url: str) -> str:
+    """定位本机 agy 可执行文件：显式 agy:<path> → AGY_BIN → PATH → 常见用户安装目录。"""
+    raw = (base_url or "").strip()
+    explicit = ""
+    if raw.lower().startswith("agy:"):
+        tail = raw[4:]
+        if tail.startswith("//"):
+            tail = tail[2:]
+        explicit = tail.strip()
+    candidates: list[str] = []
+    if explicit:
+        candidates.append(explicit)
+    elif env_bin := (os.environ.get("AGY_BIN") or "").strip():
+        candidates.append(env_bin)
+    else:
+        if found := shutil.which("agy"):
+            return found
+        home = Path.home()
+        candidates.extend([
+            str(home / ".local" / "bin" / "agy"),
+            str(home / ".antigravity" / "bin" / "agy"),
+        ])
+    for cand in candidates:
+        p = Path(cand).expanduser()
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+        if found := shutil.which(cand):
+            return found
+    raise FileNotFoundError(
+        "未找到 agy CLI 可执行文件；请确认已安装 agy，或通过 AGY_BIN / KB_LLM_*_BASE_URL=agy:/path/to/agy 指定路径"
+    )
+
+
+def _format_agy_prompt(messages: list[dict]) -> str:
+    """将 OpenAI 风格的 messages 列表序列化为给 agy headless 模式的单一纯文本 prompt。"""
+    systems: list[str] = []
+    turns: list[tuple[str, str]] = []
+    for m in messages:
+        role = str(m.get("role") or "user").strip().lower()
+        content = m.get("content")
+        if isinstance(content, str):
+            text = content
+        elif content is None:
+            text = ""
+        else:
+            text = json.dumps(content, ensure_ascii=False)
+        if role == "system":
+            if text.strip():
+                systems.append(text.strip())
+        else:
+            turns.append((role, text))
+    parts = [_AGY_PREAMBLE]
+    if systems:
+        parts.append("<system_instructions>\n" + "\n\n".join(systems) + "\n</system_instructions>")
+    if len(turns) == 1 and turns[0][0] == "user":
+        parts.append("<user_input>\n" + turns[0][1] + "\n</user_input>")
+    elif turns:
+        conv = "\n".join(f'<turn role="{role}">\n{text}\n</turn>' for role, text in turns)
+        parts.append("<conversation>\n" + conv + "\n</conversation>\n请基于以上对话直接回复最后一条 user 消息。")
+    return "\n\n".join(parts)
+
+
+def _parse_agy_stream(stdout: str) -> dict | None:
+    """解析 agy --output-format stream-json 的 NDJSON 输出，提取最终 result 对象。"""
+    result_obj: dict | None = None
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("event") == "result" and isinstance(obj.get("result"), dict):
+            result_obj = obj["result"]
+    return result_obj
+
+
+def _normalize_agy_usage(raw: dict | None) -> dict:
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    out = dict(raw)
+    if "input_tokens" in raw and "prompt_tokens" not in out:
+        out["prompt_tokens"] = raw["input_tokens"]
+    if "output_tokens" in raw and "completion_tokens" not in out:
+        out["completion_tokens"] = raw["output_tokens"]
+    if "thinking_tokens" in raw and "reasoning_tokens" not in out:
+        out["reasoning_tokens"] = raw["thinking_tokens"]
+    return out
+
+
+def _is_permanent_agy_error(msg: str) -> bool:
+    low = (msg or "").lower()
+    return any(marker in low for marker in _AGY_PERMANENT_ERR_MARKERS)
+
+
 class LLM:
     def __init__(self, base_url: str, api_key: str, model: str):
-        self.base_url = (base_url or "").rstrip("/")
+        self.base_url = (base_url or "").strip().rstrip("/")
         self.api_key = api_key
         self.model = model
 
     @property
     def is_mock(self) -> bool:
         return not self.base_url or self.model.lower().startswith("mock")
+
+    @property
+    def is_agy(self) -> bool:
+        return _is_agy_base_url(self.base_url) and not self.model.lower().startswith("mock")
+
+    @property
+    def mode(self) -> str:
+        if self.is_mock:
+            return "mock"
+        if self.is_agy:
+            return "agy"
+        return "api"
 
     def chat(
         self,
@@ -53,6 +193,8 @@ class LLM:
     ) -> LLMResult:
         if self.is_mock:
             return MockLLM.run(messages, tools)
+        if self.is_agy:
+            return self._chat_agy(messages, tools)
         body: dict = {
             "model": self.model,
             "messages": messages,
@@ -165,6 +307,72 @@ class LLM:
                          "finish_reason": finish}],
             "usage": usage,
         }
+
+    def _chat_agy(self, messages: list[dict], tools: list[dict] | None) -> LLMResult:
+        """通过本机 `agy` CLI headless stream-json 通道完成单次纯文本生成。"""
+        if tools:
+            raise NotImplementedError("agy CLI 后端暂不支持 OpenAI tools 函数调用")
+        agy_bin = _resolve_agy_bin(self.base_url)
+        prompt = _format_agy_prompt(messages)
+        payload = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+        cmd = [
+            agy_bin,
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
+            "--disable-slash-commands",
+            "--print-timeout", "10m",
+            "--settings", _AGY_SETTINGS,
+        ]
+        if self.model:
+            cmd.extend(["--model", self.model])
+
+        last_err = ""
+        for attempt in range(3):
+            try:
+                with tempfile.TemporaryDirectory(prefix="kb-agy-") as tmpdir:
+                    proc = subprocess.run(
+                        cmd,
+                        input=payload,
+                        cwd=tmpdir,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=620,
+                    )
+            except subprocess.TimeoutExpired as e:
+                last_err = "agy CLI 调用超时"
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise RuntimeError(last_err) from e
+
+            res_obj = _parse_agy_stream(proc.stdout)
+            if res_obj is not None:
+                status = str(res_obj.get("status") or "").upper()
+                if status == "SUCCESS":
+                    text = str(res_obj.get("response") or "")
+                    if text.strip():
+                        return LLMResult(
+                            content=text.rstrip("\n"),
+                            tool_calls=[],
+                            usage=_normalize_agy_usage(res_obj.get("usage")),
+                            finish_reason=str(res_obj.get("finished_reason") or "stop"),
+                        )
+                    last_err = "agy CLI 返回内容为空"
+                else:
+                    last_err = str(
+                        res_obj.get("error") or proc.stderr or f"agy status={status or 'UNKNOWN'}"
+                    ).strip()
+            else:
+                last_err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+
+            if _is_permanent_agy_error(last_err) or attempt >= 2:
+                log.error("agy cli failed (model=%s, rc=%s): %s", self.model, proc.returncode, last_err[:300])
+                raise RuntimeError(f"agy CLI 调用失败：{last_err[:500]}")
+            time.sleep(1.5 * (attempt + 1))
+
+        raise RuntimeError(f"agy CLI 调用失败：{last_err[:500]}")
 
 
 def _agent_name(messages: list[dict]) -> str:
@@ -364,3 +572,7 @@ def get_cheap() -> LLM:
 
 def is_mock_mode() -> bool:
     return get_strong().is_mock
+
+
+def mode() -> str:
+    return get_strong().mode
