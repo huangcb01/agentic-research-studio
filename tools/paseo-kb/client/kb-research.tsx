@@ -28,8 +28,10 @@ import {
   kbResearchDoctor,
   kbResearchInit,
   kbResearchList,
+  kbResearchNotes,
   kbResearchStatus,
   type ResearchDoc,
+  type ResearchNoteOption,
   type ResearchProjectItem,
 } from "../shared/research";
 import { FileLink, useFileLinkPress } from "./kb-file";
@@ -149,19 +151,23 @@ function buildRolePrompt(opts: {
   projectName: string;
   projectTitle: string;
   projectPath: string;
+  repoRoot: string;
   arisRepo: string;
   writable: boolean;
   extraNote?: string;
 }): string {
-  const { role, projectName, projectTitle, projectPath, arisRepo, writable, extraNote } = opts;
+  const { role, projectName, projectTitle, projectPath, repoRoot, arisRepo, writable, extraNote } = opts;
   const skillPaths = role.skills.map((s) => `- \`${arisRepo}/skills/${s}/SKILL.md\``).join("\n");
+  const kbResearchSkill = `${repoRoot}/.agents/skills/ai-paper-research/SKILL.md`;
+  const kbResearchScripts = `${repoRoot}/.agents/skills/ai-paper-research/scripts`;
   const lines = [
     `你是科研课题「${projectTitle}」（目录：\`${projectName}\`）的 **${role.title}**（${role.badge}）。`,
     "",
     "## 工作环境与协作规则",
     `- 当前工作区目录：\`${projectPath}\`（本课题独立工作区）`,
     `- 个人知识库 MCP（\`kb\`）已自动注入，当前权限：${writable ? "读写模式" : "只读模式"}。开始调研、入库、引用或沉淀结论前请先阅读 \`KB_INTEGRATION.md\`。`,
-    "- 文献调研与构思优先查 KB（`kb_search` / `kb_read_note` / `kb_read_segment`）；发现高价值新论文调用 `kb_ingest_file`；写作优先使用 `kb_get_bibtex` 核验引用。",
+    "- **统一文献调研内核**：执行文献调研时优先遵循 `" + kbResearchSkill + "`（复用 `" + kbResearchScripts + "` 下的 arXiv/OpenAlex/Semantic Scholar 检索、去重与引用校验脚本，按需叠加 ARIS `research-lit` 的扩展源）。",
+    "- **知识库与课题双写沉淀**：调研优先查 KB（`kb_search` / `kb_read_note` / `kb_read_segment`），高价值新论文调用 `kb_ingest_file` 入库，写作优先调用 `kb_get_bibtex` 核验引用；重要文献综述既通过 `kb_create_note(note_type=\"research\")` 沉淀回个人 KB，也同步更新本课题 `RESEARCH_BRIEF.md` 与 `research-wiki/query_pack.md`。",
     "- 与团队其他角色通过项目内文档保持同步：`RESEARCH_BRIEF.md`、`HANDOFF.md`、`NEXT_SESSION.md`、`research-wiki/`。",
     "",
     "## 本角色常用本地 ARIS 技能（按需读取对应 SKILL.md 执行）",
@@ -565,6 +571,7 @@ export function KbResearchPanel({
 
   const listRpc = useRpc(kbResearchList);
   const initRpc = useRpc(kbResearchInit);
+  const notesRpc = useRpc(kbResearchNotes);
   const statusRpc = useRpc(kbResearchStatus);
   const doctorRpc = useRpc(kbResearchDoctor);
   const boardUrlRpc = useRpc(kbResearchBoardUrl);
@@ -614,7 +621,18 @@ export function KbResearchPanel({
   const [newTitle, setNewTitle] = useState("");
   const [newGitInit, setNewGitInit] = useState(false);
   const [openAfterCreate, setOpenAfterCreate] = useState(true);
+  const [noteFilter, setNoteFilter] = useState("");
+  const [selectedSeedNote, setSelectedSeedNote] = useState<ResearchNoteOption | null>(null);
   const [creating, setCreating] = useState(false);
+
+  // 新建课题面板展开时，按需加载可关联立项的 KB 笔记（研究笔记置顶）
+  const kbNotesQ = useQuery({
+    queryKey: ["kb-research-notes", repo, noteFilter.trim()],
+    queryFn: () => notesRpc({ repo: repo as string, query: noteFilter.trim() || undefined, limit: 40 }),
+    enabled: !!repo && createOpen,
+    staleTime: 30_000,
+  });
+  const seedNoteOptions = kbNotesQ.data?.notes ?? [];
 
   const [openingWsSlug, setOpeningWsSlug] = useState<string | null>(null);
   const [launchingRole, setLaunchingRole] = useState<string | null>(null);
@@ -700,9 +718,12 @@ export function KbResearchPanel({
         slug,
         title: newTitle.trim() || undefined,
         gitInit: newGitInit,
+        fromNote: selectedSeedNote?.id,
       });
       setNewSlug("");
       setNewTitle("");
+      setNoteFilter("");
+      setSelectedSeedNote(null);
       setCreateOpen(false);
       await listQ.refetch();
       selectProject(res.name);
@@ -722,7 +743,12 @@ export function KbResearchPanel({
         });
         navigation?.openWorkspace?.({ workspaceId: targetWsId });
       }
-      toast.show(`课题「${res.title}」已创建并完成 KB MCP 配置`, { variant: "success" });
+      toast.show(
+        res.seed_note_id
+          ? `课题「${res.title}」已创建，并已将 KB 笔记导入 RESEARCH_BRIEF.md`
+          : `课题「${res.title}」已创建并完成 KB MCP 配置`,
+        { variant: "success" },
+      );
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -774,6 +800,7 @@ export function KbResearchPanel({
         projectName: st.name,
         projectTitle: st.title,
         projectPath: st.project,
+        repoRoot: st.repo_root,
         arisRepo: st.aris_repo || arisRepo,
         writable: st.kb_status.writable,
         extraNote,
@@ -847,6 +874,7 @@ export function KbResearchPanel({
           projectName: st.name,
           projectTitle: st.title,
           projectPath: st.project,
+          repoRoot: st.repo_root,
           arisRepo: st.aris_repo || arisRepo,
           writable: st.kb_status.writable,
         });
@@ -1003,10 +1031,106 @@ export function KbResearchPanel({
             <TextInput
               value={newTitle}
               onChangeText={setNewTitle}
-              placeholder="课题标题（可选，如 RAG 幻觉缓解研究）"
+              placeholder="课题标题（可选，如 RAG 幻觉缓解研究；关联笔记时可自动带入）"
               placeholderTextColor={c.foregroundMuted}
               style={inputStyle(c)}
             />
+            {/* 关联已有 KB 研究笔记一键立项 */}
+            <View
+              style={{
+                backgroundColor: c.surface0,
+                borderRadius: 6,
+                padding: 8,
+                borderWidth: 1,
+                borderColor: c.border,
+                gap: 6,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "700" }}>
+                  从已有 KB 研究笔记立项（可选，自动导入 RESEARCH_BRIEF.md）
+                </Text>
+                {selectedSeedNote && (
+                  <Pressable accessibilityRole="button" onPress={() => setSelectedSeedNote(null)}>
+                    <Text style={{ color: c.accent, fontSize: 12 }}>取消关联</Text>
+                  </Pressable>
+                )}
+              </View>
+              {selectedSeedNote ? (
+                <View style={{ backgroundColor: c.surface2, borderRadius: 6, padding: 8, gap: 3 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <Pill
+                      label={selectedSeedNote.type === "research" ? "研究笔记" : selectedSeedNote.type}
+                      bg={c.accent}
+                      fg={c.accentForeground}
+                    />
+                    <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", flex: 1 }}>
+                      {selectedSeedNote.title}
+                    </Text>
+                  </View>
+                  <Text style={muted(c, 11)}>
+                    note_id: {selectedSeedNote.id} · 关联文献 {selectedSeedNote.source_count} 篇
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <TextInput
+                    value={noteFilter}
+                    onChangeText={setNoteFilter}
+                    placeholder="按标题搜索已有 KB 笔记（研究笔记置顶）…"
+                    placeholderTextColor={c.foregroundMuted}
+                    style={inputStyle(c)}
+                  />
+                  {kbNotesQ.isLoading ? (
+                    <Text style={muted(c, 12)}>正在加载知识库笔记…</Text>
+                  ) : seedNoteOptions.length === 0 ? (
+                    <Text style={muted(c, 12)}>
+                      {noteFilter.trim() ? "没有匹配的 KB 笔记。" : "知识库暂无可关联的笔记。"}
+                    </Text>
+                  ) : (
+                    <ScrollView style={{ maxHeight: 150 }} nestedScrollEnabled>
+                      <View style={{ gap: 4 }}>
+                        {seedNoteOptions.slice(0, 20).map((note) => (
+                          <Pressable
+                            key={note.id}
+                            accessibilityRole="button"
+                            onPress={() => {
+                              setSelectedSeedNote(note);
+                              if (!newTitle.trim()) {
+                                const cleaned = note.title.replace(/^研究[:：]\s*/, "").trim();
+                                if (cleaned) setNewTitle(cleaned);
+                              }
+                            }}
+                            style={{
+                              backgroundColor: c.surface2,
+                              borderRadius: 6,
+                              paddingHorizontal: 8,
+                              paddingVertical: 6,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 6,
+                            }}
+                          >
+                            <Pill
+                              label={note.type === "research" ? "研究" : "笔记"}
+                              bg={note.type === "research" ? c.accent : c.surface1}
+                              fg={note.type === "research" ? c.accentForeground : c.foregroundMuted}
+                            />
+                            <Text
+                              style={{ color: c.foreground, fontSize: 12, flex: 1 }}
+                              numberOfLines={1}
+                            >
+                              {note.title}
+                            </Text>
+                            <Text style={muted(c, 11)}>{note.source_count} 篇</Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </ScrollView>
+                  )}
+                </>
+              )}
+            </View>
             <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
               <Pressable
                 accessibilityRole="button"

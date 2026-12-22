@@ -11,7 +11,8 @@
    - `toolPolicy.preapproved` 在调用方已有条目之后追加全部 `kb_*` 工具（免逐次询问；写权限仍由 KB 侧 token 把关）。
 
 2. **科研课题工作台面板**（「科研课题」独立 tab，`id: "kb-research"`，`locations: ["workspace", "explorer"]`）
-   - **双视图自动切换**：在 KB 根目录打开时展示 `projects/` 全部课题总览（支持内联新建课题、可选初始化独立 Git 仓库、一键创建并进入课题工作区、全局体检）；在 `projects/<slug>/` 独立课题工作区打开时自动锁定到当前课题看板（可随时切回「← 全部课题」）；
+   - **双视图自动切换**：在 KB 根目录打开时展示 `projects/` 全部课题总览（支持内联新建课题、可选初始化独立 Git 仓库、可选关联已有 KB 研究笔记一键导入 `RESEARCH_BRIEF.md`、一键创建并进入课题工作区、全局体检）；在 `projects/<slug>/` 独立课题工作区打开时自动锁定到当前课题看板（可随时切回「← 全部课题」）；
+   - **调研双向打通**：`/research <问题>` 自动识别当前工作区——在 KB 根目录沉淀个人研究笔记，在课题工作区自动双写 KB 研究笔记与课题 `RESEARCH_BRIEF.md` / `research-wiki/query_pack.md`，与 ARIS 下游角色无缝衔接；
    - **独立课题工作区（1 课题 = 1 本地工作区）**：通过 Paseo SDK 创建 `cwd = projects/<slug>/` 的本地目录工作区（未独立 `git init` 时自动归组到 KB 项目下），实现课题文件、终端与会话隔离；
    - **Paseo 原生三角色团队（全部默认 `antigravity/gemini-4-neon` / `full-access` / `thinking: high`）**：支持 `main` / `engineer` / `writer` 三角色一键拉起或单角色启动，实时显示 Paseo agent 运行/待审批/出错/空闲状态并一键跳转会话；
    - **科研进度与决策闭环**：置顶展示待决策/受阻/投递待核与 24h 回报并支持「去主控拍板 ↗」；展示 `.aris/runs/*.json` 阶段进度、按阶段筛选的任务流水线、交接与 `research-wiki/*.md` 文档直开、离线/实时体检、Token 用量折叠区，以及一键在 Paseo 内嵌浏览器打开 SuperARIS 原生网页看板的兜底入口。

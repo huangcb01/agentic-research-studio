@@ -27,15 +27,19 @@ uv run kb-research list
 向用户简洁汇报每个课题的目录、是否已打通 `kb-mcp`、是否已绑定 `superaris` 以及是否有 `research-wiki`。
 
 ### 2. 新建并打通课题
-用户说“新建一个 xxx 课题 / 初始化课题 xxx”时：
+用户说“新建一个 xxx 课题 / 初始化课题 xxx”或“根据某篇研究笔记立项”时：
 1. 若用户只给中文主题名，拟定一个简洁合法的英文/拼音 slug（如 `llm-kv-cache`），并在标题保留原中文名（`--title "..."`）；若用户明确给了英文名则直接使用。
-2. 执行初始化与自检：
+2. 如用户希望从已有 KB 研究笔记立项，先列出候选笔记确认 `note_id`：
    ```bash
-   uv run kb-research init <slug> --title "<课题标题>"
+   uv run kb-research notes --q "<关键词>"
+   ```
+3. 执行初始化与自检（可按需附带 `--from-note <note_id>` 将 KB 笔记与关联论文灌入 `RESEARCH_BRIEF.md`，以及 `--git-init` 初始化独立 Git 仓库）：
+   ```bash
+   uv run kb-research init <slug> --title "<课题标题>" [--from-note <note_id>] [--git-init]
    uv run kb-research doctor <slug>
    ```
-3. 检查 `doctor` 输出中的 `kb_mcp_handshake` 是否为读写模式；若 `.env` 尚未开启 `KB_MCP_WRITABLE=1`，提醒用户当前为只读模式及开启方式。
-4. 简要回报生成的路径、MCP 状态，以及下一步可以如何让 agent 预览或启动 SuperARIS。
+4. 检查 `doctor` 输出中的 `kb_mcp_handshake` 是否为读写模式；若 `.env` 尚未开启 `KB_MCP_WRITABLE=1`，提醒用户当前为只读模式及开启方式。
+5. 简要回报生成的路径、MCP 状态、是否已灌入调研笔记，以及下一步如何在 Paseo「科研课题」面板或 CLI 启动团队。
 
 ### 3. 检查课题与环境健康度
 用户说“检查课题 / 看看 ARIS 和 KB 通不通 / doctor”时：
@@ -115,7 +119,8 @@ uv run kb-research list
    ```
 4. 更新完成后执行 `uv run kb-research doctor` 验证子树与依赖均正常。
 
-## 与知识库 MCP 的配合提示
+## 与知识库 MCP 及统一调研内核的配合提示
 
 - 需要查个人已有论文、笔记、雷达推荐或直接把 arXiv 论文入库时，直接使用当前会话已注入的 `kb_*` MCP 工具（如 `kb_search`、`kb_list_sources`、`kb_read_note`、`kb_get_bibtex`、`kb_ingest_file(arxiv_id=...)`、`kb_create_note(note_type="research")`）。
-- 单纯做一篇综述或文献调研、不需要多 agent 实验工作台时，优先引导或使用项目内另一个 skill `.agents/skills/ai-paper-research/SKILL.md`（即 `/research`）。
+- **文献调研统一内核**：无论在知识库根目录还是在 `projects/<slug>/` 课题目录做文献调研，都可直接使用 `.agents/skills/ai-paper-research/SKILL.md`（即 `/research`）及其检索/去重/引用核验脚本；在课题目录中会自动将调研结果双写到个人 KB 研究笔记与课题 `RESEARCH_BRIEF.md` / `research-wiki/query_pack.md`，与 ARIS 下游的 `idea-creator`、`novelty-check`、`experiment-plan`、`paper-write` 无缝衔接。
+- 如用户先在 KB 根目录用 `/research` 做了前期摸底，可直接用 `uv run kb-research init <slug> --from-note <note_id>` 或在 Paseo「科研课题」面板新建课题时关联该笔记，一键转为正式课题。

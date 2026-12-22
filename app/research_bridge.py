@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -28,6 +29,8 @@ _KB_BLOCK_BEGIN = "<!-- Agentic KB integration: begin -->"
 _KB_BLOCK_END = "<!-- Agentic KB integration: end -->"
 _TOML_BLOCK_BEGIN = "# <!-- agentic-kb mcp: begin -->"
 _TOML_BLOCK_END = "# <!-- agentic-kb mcp: end -->"
+_SEED_BLOCK_BEGIN = "<!-- Agentic KB seed note: begin -->"
+_SEED_BLOCK_END = "<!-- Agentic KB seed note: end -->"
 _INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
 _VALID_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -200,28 +203,35 @@ def _render_kb_integration_doc(project: Path, cfg: KbEnvConfig, title: str) -> s
     if cfg.token:
         sample_spec["env"]["KB_MCP_TOKEN"] = "<from KB repo .env>"
     sample_json = json.dumps({"mcpServers": {"kb": sample_spec}}, ensure_ascii=False, indent=2)
+    research_skill = cfg.repo_root / ".agents" / "skills" / "ai-paper-research" / "SKILL.md"
+    research_scripts = cfg.repo_root / ".agents" / "skills" / "ai-paper-research" / "scripts"
+    aris_lit_skill = aris_repo(cfg.repo_root) / "skills" / "research-lit" / "SKILL.md"
     return f"""# Agentic Knowledge Base 接入指南（{title}）
 
-本课题位于 Agentic Knowledge Base 仓库的集中课题目录，已与个人知识库 MCP Server（`kb`）打通。
+本课题位于 Agentic Knowledge Base 仓库的集中课题目录，已与个人知识库 MCP Server（`kb`）及统一调研内核打通。
 
 - **知识库仓库**：`{cfg.repo_root}`
 - **知识库数据目录**：`{cfg.data_dir}`
 - **当前权限模式**：{mode}
 - **课题目录**：`{project}`
+- **统一调研 Skill**：`{research_skill}`（检索/去重/校验脚本目录：`{research_scripts}`）
+- **ARIS 扩展调研 Skill**：`{aris_lit_skill}`（按需叠加 DeepXiv / Exa / Gemini 扩展源）
 
 ## 协作约定（适用于 ARIS / SuperARIS 全部角色）
 
-1. **文献调研与构思优先查 KB（`/research-lit`、`/idea-creator`、`/novelty-check`）**
-   - 先调用 `kb_search`、`kb_list_sources`、`kb_list_categories`、`kb_latest_digest` 检索个人长期积累的论文与笔记；
-   - 使用 `kb_read_note` 读取结构化笔记，使用 `kb_read_segment` 核验原文精确段落与页码。
+1. **文献调研与构思优先查 KB 并复用统一调研内核（`/research`、`/research-lit`、`/idea-creator`、`/novelty-check`）**
+   - 先读本课题 `RESEARCH_BRIEF.md` 与 `research-wiki/`，再调用 `kb_search`、`kb_list_sources`、`kb_list_categories`、`kb_latest_digest` 查已有论文与笔记；
+   - 使用 `kb_read_note` 读取结构化笔记，使用 `kb_read_segment` 核验原文精确段落与页码；
+   - 外部检索优先复用 `{research_scripts}` 下的可复现检索/去重/引用校验脚本，需要扩展源时可叠加 ARIS `research-lit`。
 2. **新发现的高价值论文同步入库 KB**
    - 外部检索发现与本课题高度相关的论文时，调用 `kb_ingest_file`（支持 `arxiv_id`、`url` 或本地 PDF `path` 三选一）入库；
    - 入库为后台任务，用 `kb_job_status` 查询完成状态与返回的 `source_id` / `note_id`（重复内容会自动去重返回 `duplicate_of`）。
 3. **论文写作优先复用 KB 规范化 BibTeX（`/paper-write`、`/citation-audit`）**
    - 引用库内已有论文时，优先调用 `kb_get_bibtex(source_id=...)` 获取经 pybtex 校验的条目，降低引用幻觉。
-4. **研究阶段成果按需沉淀回 KB**
-   - 重要文献综述、实验结论或方法总结可调用 `kb_create_note(title=..., note_type="research", content=...)` 写回 KB 长期保存；
-   - 修改已有笔记时遵循 KB 规则：仅更新 AI 区可用 `kb_update_section`，绝不破坏用户手写区。
+4. **调研与研究阶段成果双写沉淀（课题文档 + KB 笔记）**
+   - 重要文献综述、实验结论或方法总结同步写入课题 `RESEARCH_BRIEF.md` / `research-wiki/query_pack.md`（供 ARIS 下游接棒）；
+   - 同时调用 `kb_create_note(title=..., note_type="research", content=...)` 写回个人 KB 长期保存；
+   - 修改已有 KB 笔记时遵循 KB 规则：仅更新 AI 区可用 `kb_update_section`，绝不破坏用户手写区。
 
 ## 其他客户端（如 Antigravity / 全局 MCP）配置参考
 
@@ -233,26 +243,30 @@ Claude Code（`.mcp.json`）与 Codex CLI（`.codex/config.toml`）已由 `kb-re
 """
 
 
-def _render_instruction_block() -> str:
+def _render_instruction_block(repo_root_path: Path) -> str:
+    research_skill = repo_root_path / ".agents" / "skills" / "ai-paper-research" / "SKILL.md"
     return "\n".join(
         [
             _KB_BLOCK_BEGIN,
-            "## Personal Knowledge Base (`kb` MCP)",
+            "## Personal Knowledge Base (`kb` MCP) & Unified Literature Research",
             "",
             "This project is connected to the local **Agentic Knowledge Base** via the `kb` MCP server.",
             "Before running external literature searches or drafting citations, read [KB_INTEGRATION.md](KB_INTEGRATION.md) and follow:",
-            "1. **Search KB first**: use `kb_search`, `kb_list_sources`, `kb_read_note`, and `kb_read_segment` "
-            "during `/research-lit`, `/idea-creator`, and `/novelty-check`.",
+            "1. **Search KB & reuse unified research kernel**: check `RESEARCH_BRIEF.md`, `research-wiki/`, "
+            "and KB (`kb_search`, `kb_list_sources`, `kb_read_note`, `kb_read_segment`) first; "
+            f"for literature review use `{research_skill}` (and its arXiv/OpenAlex/S2 scripts), "
+            "optionally extending with ARIS `/research-lit` sources.",
             "2. **Ingest valuable new papers**: call `kb_ingest_file` (supports `arxiv_id`, `url`, or local `path`) and check `kb_job_status`.",
             "3. **Reuse verified BibTeX**: prefer `kb_get_bibtex` during `/paper-write` and `/citation-audit`.",
-            "4. **Persist findings**: write durable literature surveys or research conclusions back via `kb_create_note` (`note_type=\"research\"`).",
+            "4. **Dual-write durable findings**: update project `RESEARCH_BRIEF.md` / `research-wiki/` for downstream ARIS roles "
+            'AND persist surveys/conclusions back to KB via `kb_create_note` (`note_type="research"`).',
             _KB_BLOCK_END,
         ]
     )
 
 
-def _upsert_instruction_file(path: Path) -> str:
-    block = _render_instruction_block()
+def _upsert_instruction_file(path: Path, repo_root_path: Path) -> str:
+    block = _render_instruction_block(repo_root_path)
     existing = path.read_text(encoding="utf-8") if path.is_file() else ""
     c_begin = existing.count(_KB_BLOCK_BEGIN)
     c_end = existing.count(_KB_BLOCK_END)
@@ -271,19 +285,270 @@ def _upsert_instruction_file(path: Path) -> str:
     return "created"
 
 
+def _strip_note_markup(raw_md: str) -> str:
+    md = raw_md
+    if md.startswith("---"):
+        end = md.find("\n---", 3)
+        if 0 < end < 2500:
+            md = md[end + 4 :].lstrip("\n")
+    md = re.sub(r"<!--.*?-->\s*", "", md, flags=re.S)
+    return md.strip()
+
+
+def _parse_source_ids(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [str(x) for x in raw if x]
+    if isinstance(raw, str) and raw.strip():
+        try:
+            loaded = json.loads(raw)
+            if isinstance(loaded, list):
+                return [str(x) for x in loaded if x]
+        except json.JSONDecodeError as exc:
+            logger.debug("解析笔记 source_ids 失败: %s", exc)
+    return []
+
+
+def _resolve_kb_db_path(cfg: KbEnvConfig) -> Path | None:
+    """定位 KB SQLite 缓存库（规范路径 data/cache/kb.db，兼容旧 data/kb.db）。"""
+    for candidate in (cfg.data_dir / "cache" / "kb.db", cfg.data_dir / "kb.db"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def list_kb_notes(
+    *,
+    query: str = "",
+    limit: int = 60,
+    root: Path | None = None,
+) -> list[dict[str, Any]]:
+    """读取个人知识库笔记列表（研究笔记优先置顶），用于新建课题关联立项。"""
+    base = (root or repo_root()).resolve()
+    cfg = read_kb_env(base)
+    db_path = _resolve_kb_db_path(cfg)
+    if db_path is None:
+        return []
+
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(notes)").fetchall()}
+        if not cols:
+            return []
+        has_type = "type" in cols
+        has_source_ids = "source_ids" in cols
+        select_type = "type" if has_type else "'note' AS type"
+        select_sources = "source_ids" if has_source_ids else "'[]' AS source_ids"
+        order_expr = (
+            "CASE WHEN type = 'research' THEN 0 WHEN type = 'report' THEN 2 ELSE 1 END, updated_at DESC"
+            if has_type
+            else "updated_at DESC"
+        )
+
+        conds: list[str] = []
+        params: list[Any] = []
+        q_clean = query.strip()
+        if q_clean:
+            conds.append("title LIKE ?")
+            params.append(f"%{q_clean}%")
+        where_sql = f" WHERE {' AND '.join(conds)}" if conds else ""
+        sql = (
+            f"SELECT id, title, {select_type}, status, updated_at, md_path, {select_sources} "
+            f"FROM notes{where_sql} ORDER BY {order_expr} LIMIT ?"
+        )
+        params.append(max(1, min(limit, 200)))
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        src_ids = _parse_source_ids(row["source_ids"])
+        items.append(
+            {
+                "id": str(row["id"]),
+                "title": str(row["title"] or row["id"]),
+                "type": str(row["type"] or "note"),
+                "status": str(row["status"] or ""),
+                "updated_at": str(row["updated_at"] or ""),
+                "md_path": str(row["md_path"] or ""),
+                "source_count": len(src_ids),
+            }
+        )
+    return items
+
+
+def _load_kb_note_for_seed(cfg: KbEnvConfig, note_id: str) -> dict[str, Any]:
+    """从知识库 SQLite 与磁盘读取指定笔记及其关联论文列表，供立项灌入 RESEARCH_BRIEF.md。"""
+    db_path = _resolve_kb_db_path(cfg)
+    if db_path is None:
+        raise ValueError(f"知识库数据库不存在：{cfg.data_dir / 'cache' / 'kb.db'}")
+
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(notes)").fetchall()}
+        select_type = "type" if "type" in cols else "'note' AS type"
+        select_sources = "source_ids" if "source_ids" in cols else "'[]' AS source_ids"
+        row = conn.execute(
+            f"SELECT id, title, {select_type}, status, updated_at, md_path, {select_sources} "
+            "FROM notes WHERE id = ?",
+            (note_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"知识库中未找到笔记：{note_id}")
+
+        src_ids = _parse_source_ids(row["source_ids"])
+        sources: list[dict[str, str]] = []
+        if src_ids:
+            placeholders = ",".join("?" * len(src_ids))
+            s_rows = conn.execute(
+                f"SELECT id, title, authors, external_id, url, type FROM sources WHERE id IN ({placeholders})",
+                src_ids,
+            ).fetchall()
+            by_id = {str(sr["id"]): sr for sr in s_rows}
+            for sid in src_ids:
+                sr = by_id.get(sid)
+                if sr is None:
+                    continue
+                sources.append(
+                    {
+                        "id": str(sr["id"]),
+                        "title": str(sr["title"] or sr["id"]),
+                        "authors": str(sr["authors"] or ""),
+                        "external_id": str(sr["external_id"] or ""),
+                        "url": str(sr["url"] or ""),
+                        "type": str(sr["type"] or "paper"),
+                    }
+                )
+    finally:
+        conn.close()
+
+    rel_md = str(row["md_path"] or "")
+    md_file = (cfg.data_dir / rel_md).resolve() if rel_md else None
+    body_md = ""
+    if md_file is not None and md_file.is_relative_to(cfg.data_dir.resolve()) and md_file.is_file():
+        body_md = _strip_note_markup(md_file.read_text(encoding="utf-8", errors="ignore"))
+    else:
+        logger.warning("笔记 %s 对应正文文件不存在或越界: %s", note_id, rel_md)
+
+    return {
+        "id": str(row["id"]),
+        "title": str(row["title"] or row["id"]),
+        "type": str(row["type"] or "note"),
+        "updated_at": str(row["updated_at"] or ""),
+        "md_path": rel_md,
+        "body_md": body_md,
+        "sources": sources,
+    }
+
+
+def _render_seed_note_block(seed: dict[str, Any]) -> str:
+    lines = [
+        _SEED_BLOCK_BEGIN,
+        "## 前期知识库调研背景（由 KB 笔记立项导入）",
+        "",
+        f"- **来源笔记**：`{seed['title']}`（`note_id`: `{seed['id']}`，类型：`{seed['type']}`）",
+    ]
+    if seed.get("updated_at"):
+        lines.append(f"- **笔记更新时间**：{seed['updated_at']}")
+    sources = seed.get("sources") or []
+    if sources:
+        lines.extend(
+            [
+                "",
+                "### 已入库关联文献（可直接用 `kb_read_segment` / `kb_get_bibtex` 核验与引用）",
+                "",
+                "| `source_id` | 外部 ID | 标题 | 作者 |",
+                "|---|---|---|---|",
+            ]
+        )
+        for src in sources:
+            sid = src["id"].replace("|", "\\|")
+            ext = (src["external_id"] or "—").replace("|", "\\|")
+            title_cell = src["title"].replace("|", "\\|")
+            if src["url"]:
+                title_cell = f"[{title_cell}]({src['url']})"
+            authors = (src["authors"] or "—").replace("|", "\\|")
+            if len(authors) > 60:
+                authors = authors[:59] + "…"
+            lines.append(f"| `{sid}` | `{ext}` | {title_cell} | {authors} |")
+    body_md = str(seed.get("body_md") or "").strip()
+    if body_md:
+        lines.extend(
+            [
+                "",
+                "### 调研笔记正文摘录",
+                "",
+                body_md,
+            ]
+        )
+    lines.append(_SEED_BLOCK_END)
+    return "\n".join(lines)
+
+
+def _upsert_research_brief_from_note(
+    project: Path,
+    proj_title: str,
+    seed: dict[str, Any],
+) -> tuple[Path, str]:
+    brief_path = project / "RESEARCH_BRIEF.md"
+    block = _render_seed_note_block(seed)
+    existing = brief_path.read_text(encoding="utf-8") if brief_path.is_file() else ""
+    c_begin = existing.count(_SEED_BLOCK_BEGIN)
+    c_end = existing.count(_SEED_BLOCK_END)
+    if c_begin != c_end or c_begin > 1:
+        raise ValueError(f"{brief_path} 中 KB 立项导入标记块不配对或重复")
+    if c_begin == 1:
+        pattern = re.escape(_SEED_BLOCK_BEGIN) + r".*?" + re.escape(_SEED_BLOCK_END)
+        updated, replaced = re.subn(pattern, lambda _: block, existing, count=1, flags=re.DOTALL)
+        if replaced != 1:
+            raise ValueError(f"{brief_path} 中 KB 立项导入标记块顺序异常")
+        if updated != existing:
+            brief_path.write_text(updated, encoding="utf-8")
+        return brief_path, "updated"
+    if existing.strip():
+        brief_path.write_text(existing.rstrip() + "\n\n" + block + "\n", encoding="utf-8")
+        return brief_path, "appended"
+    header = "\n".join(
+        [
+            f"# {proj_title} — 研究立项简报",
+            "",
+            "## 课题目标与下一步",
+            "- 基于下方前期知识库调研，进一步明确核心研究问题、基线方法与实验验证计划。",
+            "- 可直接指示主控角色按 `idea-creator` / `novelty-check` / `experiment-plan` 推进。",
+            "",
+        ]
+    )
+    brief_path.write_text(header + block + "\n", encoding="utf-8")
+    return brief_path, "created"
+
+
 def init_project(
     target: str,
     *,
     title: str = "",
     git_init: bool = False,
+    from_note: str = "",
     root: Path | None = None,
 ) -> dict[str, Any]:
-    """初始化课题目录并写入 KB MCP 配置与 ARIS 角色指引。"""
+    """初始化课题目录并写入 KB MCP 配置、ARIS 角色指引及可选的立项调研背景。"""
     base = (root or repo_root()).resolve()
     cfg = read_kb_env(base)
     project = resolve_project_dir(target, base)
+
+    # 先校验并读取立项源笔记，避免 note_id 不存在时残留空目录
+    seed_note: dict[str, Any] | None = None
+    if from_note.strip():
+        seed_note = _load_kb_note_for_seed(cfg, from_note.strip())
+
     project.mkdir(parents=True, exist_ok=True)
-    proj_title = title.strip() or project.name
+    default_title = project.name
+    if seed_note is not None:
+        cleaned_note_title = re.sub(r"^研究[:：]\s*", "", seed_note["title"]).strip()
+        if cleaned_note_title:
+            default_title = cleaned_note_title
+    proj_title = title.strip() or default_title
 
     git_initialized = False
     if git_init and not (project / ".git").exists():
@@ -307,7 +572,13 @@ def init_project(
 
     instructions: dict[str, str] = {}
     for filename in _INSTRUCTION_FILES:
-        instructions[filename] = _upsert_instruction_file(project / filename)
+        instructions[filename] = _upsert_instruction_file(project / filename, cfg.repo_root)
+
+    research_brief: str | None = None
+    research_brief_status: str | None = None
+    if seed_note is not None:
+        brief_path, research_brief_status = _upsert_research_brief_from_note(project, proj_title, seed_note)
+        research_brief = str(brief_path)
 
     return {
         "project": str(project),
@@ -322,6 +593,10 @@ def init_project(
         "codex_status": codex_status,
         "integration_doc": str(doc_path),
         "instructions": instructions,
+        "seed_note_id": seed_note["id"] if seed_note else None,
+        "seed_note_title": seed_note["title"] if seed_note else None,
+        "research_brief": research_brief,
+        "research_brief_status": research_brief_status,
     }
 
 
@@ -814,9 +1089,15 @@ def main(argv: list[str] | None = None) -> int:
 
     p_init = sub.add_parser("init", help="在 projects/<课题名>/ 创建课题目录并注入 KB MCP 与协作指引")
     p_init.add_argument("project", help="课题名（落在 projects/<课题名>/）或显式路径")
-    p_init.add_argument("--title", default="", help="课题标题（默认使用目录名）")
+    p_init.add_argument("--title", default="", help="课题标题（默认使用目录名或源笔记标题）")
     p_init.add_argument("--git-init", action="store_true", help="在课题目录内初始化独立 Git 仓库")
+    p_init.add_argument("--from-note", default="", help="可选：关联已有 KB 笔记 ID，自动将背景与关联论文灌入 RESEARCH_BRIEF.md")
     p_init.add_argument("--json", action="store_true", help="输出 JSON")
+
+    p_notes = sub.add_parser("notes", help="列出可关联立项的知识库笔记（研究笔记优先）")
+    p_notes.add_argument("--q", default="", help="按标题关键字过滤")
+    p_notes.add_argument("--limit", type=int, default=60, help="最多返回条数（默认 60）")
+    p_notes.add_argument("--json", action="store_true", help="输出 JSON")
 
     p_start = sub.add_parser("start", help="自动绑定 third_party/aris 并启动 SuperARIS（其余参数原样透传）")
     p_start.add_argument("project", help="课题名（落在 projects/<课题名>/）或显式路径")
@@ -849,6 +1130,7 @@ def main(argv: list[str] | None = None) -> int:
                 parsed.project,
                 title=parsed.title,
                 git_init=parsed.git_init,
+                from_note=parsed.from_note,
                 root=root,
             )
             if parsed.json:
@@ -859,10 +1141,27 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"- KB MCP 模式 : {mode}")
                 if res["has_git"]:
                     print(f"- 独立 Git 仓库: {'新建' if res['git_initialized'] else '已存在'}")
+                if res.get("seed_note_id"):
+                    print(
+                        f"- 立项导入笔记: {res['seed_note_title']} ({res['seed_note_id']}) "
+                        f"-> {res['research_brief']} ({res['research_brief_status']})"
+                    )
                 print(f"- Claude MCP  : {res['mcp_json']}")
                 print(f"- Codex MCP   : {res['codex_toml']} ({res['codex_status']})")
                 print(f"- 协作指南    : {res['integration_doc']}")
                 print(f"- 下一步预览  : uv run kb-research start {parsed.project} --plan")
+            return 0
+
+        if parsed.command == "notes":
+            items = list_kb_notes(query=parsed.q, limit=parsed.limit, root=root)
+            if parsed.json:
+                print(json.dumps(items, ensure_ascii=False, indent=2))
+            elif not items:
+                print("知识库中暂无匹配笔记。")
+            else:
+                for it in items:
+                    kind = "研究笔记" if it["type"] == "research" else it["type"]
+                    print(f"- [{kind}] {it['title']} ({it['id']}, 来源 {it['source_count']} 篇)")
             return 0
 
         if parsed.command == "doctor":

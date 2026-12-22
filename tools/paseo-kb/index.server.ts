@@ -24,6 +24,7 @@ import {
   researchDoctor,
   researchInit,
   researchList,
+  researchNotes,
   researchStatus,
 } from "./server/research";
 import {
@@ -49,6 +50,7 @@ import {
   kbResearchDoctor,
   kbResearchInit,
   kbResearchList,
+  kbResearchNotes,
   kbResearchStatus,
 } from "./shared/research";
 
@@ -79,6 +81,7 @@ export default function contribute(server: PluginServerContext) {
   // ⑦ SuperARIS / ARIS 科研课题可视化与看板桥接
   server.handle(kbResearchList, researchList);
   server.handle(kbResearchInit, researchInit);
+  server.handle(kbResearchNotes, researchNotes);
   server.handle(kbResearchStatus, researchStatus);
   server.handle(kbResearchDoctor, researchDoctor);
   server.handle(kbResearchBoardUrl, researchBoardUrl);

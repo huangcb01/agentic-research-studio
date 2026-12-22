@@ -79,7 +79,7 @@ metadata:
 
 对选中的论文，如果需要保存到知识库：
 
-1. 调用 `kb_ingest_file`，传入论文 URL 或本地 PDF，`source_type` 使用 `paper`，已知时传 `external_id`；
+1. 调用 `kb_ingest_file`，传入 `arxiv_id`、论文 URL 或本地 PDF 路径，`source_type` 使用 `paper`，已知时传 `external_id`；
 2. 用 `kb_job_status` 等待入库完成；
 3. 用 `kb_read_segment` 回读方法、实验和结论对应的来源片段；
 4. 只把实际读过并能支持报告论断的论文作为核心证据。
@@ -138,7 +138,7 @@ kb_create_note(
 
 ## 可复用脚本
 
-脚本位于 `scripts/`，用于可复现的外部检索和记录处理：
+脚本位于 `<KB仓库根>/.agents/skills/ai-paper-research/scripts/`（在课题子目录 `projects/<slug>/` 中运行时使用仓库根绝对路径或 `../../.agents/skills/ai-paper-research/scripts/`），用于可复现的外部检索和记录处理：
 
 - `search_arxiv.py`：按 AI 类别和日期检索 arXiv；
 - `search_openalex.py`：检索 OpenAlex works；
@@ -148,6 +148,23 @@ kb_create_note(
 - `extract_paper_text.py`：在安装 PyMuPDF 时从 PDF 提取文本。
 
 脚本只负责确定性的数据处理，不替代 agent 对论文相关性、方法质量和证据强度的判断。完整命令和字段见对应的 `--help` 输出。
+
+## 与 SuperARIS / ARIS 课题的双向联动（上下文自适应）
+
+本 skill 同时服务于**个人知识库日常调研**与**科研课题立项/持续调研**，根据当前工作区自动切换沉淀方式：
+
+1. **判断当前工作区**
+   - 若当前目录位于 `projects/<slug>/` 或包含 `KB_INTEGRATION.md` / `.aris/`，判定为**课题模式**；
+   - 否则判定为**知识库模式**。
+2. **知识库模式（KB 根目录）**
+   - 按上述流程完成调研，论文入库 KB，保存独立研究笔记（`note_type="research"`）并返回 `note_id`；
+   - 调研完成后，若该方向具备进一步做实验或发论文的潜力，可提醒用户：可在「科研课题」面板新建课题时直接关联该 `note_id`，或运行 `uv run kb-research init <slug> --from-note <note_id>` 一键立项。
+3. **课题模式（`projects/<slug>/` 独立工作区）**
+   - **调研前先读课题上下文**：先检查当前课题的 `RESEARCH_BRIEF.md`、`HANDOFF.md` 与 `research-wiki/`，再结合个人 KB（`kb_search` / `kb_read_note` / `kb_read_segment`）避免重复检索；
+   - **共用检索与证据内核**：默认使用本 skill 的多源脚本（arXiv / OpenAlex / Semantic Scholar）+ 去重/引用核验；如需要更广的扩展数据源（DeepXiv / Exa / Gemini 等），可叠加参考 `<KB仓库根>/third_party/aris/skills/research-lit/SKILL.md`；
+   - **双写沉淀（KB + 课题文档同步）**：
+     1. 个人 KB 侧：高价值论文经 `kb_ingest_file` 入库，调研综合沉淀为 KB 研究笔记（`note_type="research"`）供跨课题长期复用；
+     2. 课题侧：同步写入或更新当前课题的 `RESEARCH_BRIEF.md`（保留用户已有背景与决策，补充文献脉络、研究空白、核心论文与 KB `source_id` 对照表）及 `research-wiki/query_pack.md`（检索查询式、纳入/排除记录与关键证据索引），以便 ARIS 下游的 `idea-creator`、`novelty-check`、`experiment-plan`、`paper-write` 无缝接棒。
 
 ## 结束条件
 

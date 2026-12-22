@@ -318,3 +318,136 @@ def test_init_project_git_init_and_project_status_aggregation(tmp_path, capsys, 
     assert cli_out["board"]["brief"]["actions"][0]["kind"] == "question"
 
 
+def test_list_kb_notes_and_init_project_from_note_idempotently(tmp_path, capsys, monkeypatch):
+    import sqlite3
+
+    from app import research_bridge as rb
+
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "app").mkdir(parents=True)
+    (fake_repo / "app" / "mcp.py").write_text("# stub\n", encoding="utf-8")
+    (fake_repo / ".env").write_text("KB_DATA_DIR=data\nKB_MCP_WRITABLE=1\n", encoding="utf-8")
+    monkeypatch.delenv("KB_DATA_DIR", raising=False)
+    monkeypatch.delenv("KB_MCP_WRITABLE", raising=False)
+    monkeypatch.delenv("KB_MCP_TOKEN", raising=False)
+
+    data_dir = fake_repo / "data"
+    (data_dir / "notes" / "rag-survey").mkdir(parents=True)
+    note_rel = "notes/rag-survey/rag-survey.md"
+    (data_dir / note_rel).write_text(
+        "---\n"
+        "title: 研究：RAG 幻觉缓解综述\n"
+        "type: research\n"
+        "source_ids: [src_1, src_2]\n"
+        "---\n\n"
+        "<!-- auto:begin -->\n"
+        "## 核心结论\n\n"
+        "检索重排与引用核验显著降低幻觉率 [[@src:src_1#3]]。\n"
+        "<!-- auto:end -->\n",
+        encoding="utf-8",
+    )
+
+    (data_dir / "cache").mkdir(parents=True)
+    db_path = data_dir / "cache" / "kb.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE sources (
+                id TEXT PRIMARY KEY,
+                type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                authors TEXT DEFAULT '',
+                external_id TEXT DEFAULT '',
+                url TEXT DEFAULT ''
+            );
+            CREATE TABLE notes (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                md_path TEXT NOT NULL,
+                type TEXT NOT NULL DEFAULT 'note',
+                status TEXT NOT NULL DEFAULT 'ready',
+                source_ids TEXT DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO sources VALUES (?,?,?,?,?,?)",
+            ("src_1", "paper", "Faithful RAG", "Alice; Bob", "2501.00001", "https://arxiv.org/abs/2501.00001"),
+        )
+        conn.execute(
+            "INSERT INTO sources VALUES (?,?,?,?,?,?)",
+            ("src_2", "paper", "Citation Verification", "Carol", "2502.00002", ""),
+        )
+        # 普通笔记更新时间更晚，但研究笔记应排在前面
+        conn.execute(
+            "INSERT INTO notes VALUES (?,?,?,?,?,?,?,?)",
+            ("note_plain", "普通随记", "", "note", "ready", "[]", "2026-01-02T00:00:00Z", "2026-01-05T00:00:00Z"),
+        )
+        conn.execute(
+            "INSERT INTO notes VALUES (?,?,?,?,?,?,?,?)",
+            (
+                "note_res_1",
+                "研究：RAG 幻觉缓解综述",
+                note_rel,
+                "research",
+                "ready",
+                json.dumps(["src_1", "src_2"]),
+                "2026-01-01T00:00:00Z",
+                "2026-01-03T00:00:00Z",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 1. list_kb_notes 研究笔记优先置顶，支持关键字过滤
+    notes = rb.list_kb_notes(root=fake_repo)
+    assert [n["id"] for n in notes] == ["note_res_1", "note_plain"]
+    assert notes[0]["source_count"] == 2
+    assert [n["id"] for n in rb.list_kb_notes(query="幻觉", root=fake_repo)] == ["note_res_1"]
+
+    # 2. 不存在的 note_id 直接报错且不残留空课题目录
+    with pytest.raises(ValueError, match="未找到笔记"):
+        rb.init_project("ghost-topic", from_note="note_missing", root=fake_repo)
+    assert not (fake_repo / "projects" / "ghost-topic").exists()
+
+    # 3. 从研究笔记立项：自动去掉前缀“研究：”作为默认标题，写入 RESEARCH_BRIEF.md
+    res1 = rb.init_project("rag-study", from_note="note_res_1", root=fake_repo)
+    proj = Path(res1["project"])
+    assert res1["title"] == "RAG 幻觉缓解综述"
+    assert res1["seed_note_id"] == "note_res_1"
+    assert res1["research_brief_status"] == "created"
+
+    brief_path = proj / "RESEARCH_BRIEF.md"
+    brief_text = brief_path.read_text(encoding="utf-8")
+    assert "note_res_1" in brief_text
+    assert "src_1" in brief_text and "2501.00001" in brief_text
+    assert "Faithful RAG" in brief_text and "Citation Verification" in brief_text
+    assert "检索重排与引用核验显著降低幻觉率" in brief_text
+    assert "<!-- auto:begin -->" not in brief_text
+    assert "---\ntitle:" not in brief_text
+
+    # 统一调研内核指引已写入课题文档与指令文件
+    assert "ai-paper-research/SKILL.md" in (proj / "KB_INTEGRATION.md").read_text(encoding="utf-8")
+    assert "ai-paper-research/SKILL.md" in (proj / "CLAUDE.md").read_text(encoding="utf-8")
+
+    # 4. 追加用户自定义内容后重复执行幂等，不覆盖用户内容
+    brief_path.write_text(brief_text + "\n## 我的立项备注\n保留此行。\n", encoding="utf-8")
+    res2 = rb.init_project("rag-study", from_note="note_res_1", root=fake_repo)
+    assert res2["research_brief_status"] == "updated"
+    brief_after = brief_path.read_text(encoding="utf-8")
+    assert "保留此行。" in brief_after
+    assert brief_after.count("<!-- Agentic KB seed note: begin -->") == 1
+
+    # 5. CLI `notes --json` 正常返回
+    monkeypatch.setattr(rb, "repo_root", lambda start=None: fake_repo)
+    rc = rb.main(["notes", "--json"])
+    assert rc == 0
+    cli_notes = json.loads(capsys.readouterr().out)
+    assert cli_notes[0]["id"] == "note_res_1"
+
+
+

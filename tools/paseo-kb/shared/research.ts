@@ -47,6 +47,7 @@ export const kbResearchInit = defineRpc({
     slug: z.string().min(1),
     title: z.string().optional(),
     gitInit: z.boolean().optional(),
+    fromNote: z.string().optional(),
   }),
   output: z.object({
     project: z.string(),
@@ -56,6 +57,34 @@ export const kbResearchInit = defineRpc({
     writable: z.boolean(),
     has_git: z.boolean(),
     git_initialized: z.boolean(),
+    seed_note_id: z.string().nullable().optional(),
+    seed_note_title: z.string().nullable().optional(),
+    research_brief: z.string().nullable().optional(),
+    research_brief_status: z.string().nullable().optional(),
+  }),
+});
+
+export const researchNoteOptionSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  type: z.string(),
+  status: z.string(),
+  updated_at: z.string(),
+  md_path: z.string(),
+  source_count: z.number(),
+});
+
+export type ResearchNoteOption = z.infer<typeof researchNoteOptionSchema>;
+
+export const kbResearchNotes = defineRpc({
+  name: "kb.research.notes",
+  input: z.object({
+    repo: z.string(),
+    query: z.string().optional(),
+    limit: z.number().int().positive().max(200).optional(),
+  }),
+  output: z.object({
+    notes: z.array(researchNoteOptionSchema),
   }),
 });
 

@@ -9,7 +9,9 @@ import {
   kbResearchDoctor,
   kbResearchInit,
   kbResearchList,
+  kbResearchNotes,
   kbResearchStatus,
+  type ResearchNoteOption,
   type ResearchProjectItem,
 } from "../shared/research";
 
@@ -69,12 +71,29 @@ export async function researchInit({
   slug,
   title,
   gitInit,
+  fromNote,
 }: RpcInput<typeof kbResearchInit>) {
   const root = requireKbRoot(repo);
   const args = ["init", slug.trim(), "--json"];
   if (title?.trim()) args.push("--title", title.trim());
   if (gitInit) args.push("--git-init");
+  if (fromNote?.trim()) args.push("--from-note", fromNote.trim());
   return (await runResearchCli(root, args, 30_000)) as z.input<typeof kbResearchInit.output>;
+}
+
+export async function researchNotes({
+  repo,
+  query,
+  limit,
+}: RpcInput<typeof kbResearchNotes>) {
+  const root = requireKbRoot(repo);
+  const args = ["notes", "--json"];
+  if (query?.trim()) args.push("--q", query.trim());
+  if (typeof limit === "number" && Number.isFinite(limit) && limit > 0) {
+    args.push("--limit", String(Math.floor(limit)));
+  }
+  const rows = (await runResearchCli(root, args, 20_000)) as ResearchNoteOption[];
+  return { notes: Array.isArray(rows) ? rows : [] };
 }
 
 export async function researchStatus({
