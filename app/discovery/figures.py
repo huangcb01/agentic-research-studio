@@ -341,11 +341,24 @@ def _extract_html(external_id: str, rec_id: str, title: str, abstract: str) -> d
     return {"status": "ready", "rec_id": rec_id, "source": "arxiv-html", "items": items}
 
 
+def _find_chromium() -> str | None:
+    """查找本机 Chromium / Chrome 可执行文件（兼容 Playwright 缓存目录）。"""
+    found = shutil.which("chromium") or shutil.which("google-chrome")
+    if found:
+        return found
+    pw_cache = Path.home() / ".cache" / "ms-playwright"
+    if pw_cache.is_dir():
+        for cand in sorted(pw_cache.glob("chromium-*/chrome-linux*/chrome"), reverse=True):
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
 def _render_svg(svg: str, output: Path) -> None:
     """用 Chromium 渲染 SVG foreignObject 文本；无浏览器时回退 PyMuPDF。"""
     svg = _convert_svg_foreign_objects(svg)
-    chrome = shutil.which("chromium") or shutil.which("google-chrome") or "/home/oneway/.cache/ms-playwright/chromium-1254/chrome-linux64/chrome"
-    if Path(chrome).is_file():
+    chrome = _find_chromium()
+    if chrome and Path(chrome).is_file():
         import re as _re
 
         m = _re.search(r"viewBox=\"[^\"]*\s([0-9.]+)[ \t]+([0-9.]+)\"", svg)

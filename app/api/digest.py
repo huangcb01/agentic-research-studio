@@ -94,8 +94,8 @@ def figures(rec_id: str):
                     try:
                         item["preview_data_url"] = figure_service.preview_data_url(path)
                         preview_count += 1
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log.debug("figure preview failed for %s: %s", item.get("filename"), e)
         # 图所在缓存目录的绝对路径：Paseo 插件据此用内置文件查看器打开原图（客户端再拼 filename）。
         state["dir"] = str(figure_service.dir_of(row["external_id"]))
     return state
