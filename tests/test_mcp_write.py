@@ -52,14 +52,19 @@ def test_note_lifecycle_and_user_content_protection(kb_env, monkeypatch):
     from app.core import db
     from app.notes import service
 
-    # 创建带手写内容的笔记
+    # 创建带手写内容的笔记（返回值含 path / rel_path / abs_path）
     r = _result(_call("kb_create_note", {"title": "测试笔记", "content": "用户自己的文字"}))
     nid = r["note_id"]
+    assert r["path"] == service.note_rel(nid)
+    assert r["abs_path"] == service.note_path(nid).resolve().as_posix()
+    assert r["rel_path"]
+    assert service.note_path(nid).resolve().is_file()
     md = service.read_note(nid)
     assert "用户自己的文字" in md
 
     # update_section 只动 auto 区：用户文字必须逐字节保留
-    _result(_call("kb_update_section", {"note_id": nid, "key": "overview", "content": "AI 概述 v2"}))
+    u = _result(_call("kb_update_section", {"note_id": nid, "key": "overview", "content": "AI 概述 v2"}))
+    assert u["abs_path"] == service.note_path(nid).resolve().as_posix()
     md2 = service.read_note(nid)
     assert "AI 概述 v2" in md2 and "用户自己的文字" in md2
     assert md2.count("用户自己的文字") == 1
@@ -67,10 +72,13 @@ def test_note_lifecycle_and_user_content_protection(kb_env, monkeypatch):
     # 非法 auto 键被拒
     assert _call("kb_update_section", {"note_id": nid, "key": "hacker", "content": "x"})["isError"]
 
-    # write_note 整篇重写（必须带 frontmatter）；坏输入被拒
+    # write_note 整篇重写（必须带 frontmatter）；改标题后返回搬家后的新路径
     assert _call("kb_write_note", {"note_id": nid, "markdown": "没有 frontmatter"})["isError"]
-    md3 = md2.replace("用户自己的文字", "用户改过的文字")
-    _result(_call("kb_write_note", {"note_id": nid, "markdown": md3}))
+    md3 = md2.replace("用户自己的文字", "用户改过的文字").replace("title: 测试笔记", "title: 测试笔记改名")
+    w = _result(_call("kb_write_note", {"note_id": nid, "markdown": md3}))
+    assert w["path"] == service.note_rel(nid)
+    assert w["abs_path"] == service.note_path(nid).resolve().as_posix()
+    assert "测试笔记改名" in w["path"] and "测试笔记改名" in w["abs_path"]
     assert "用户改过的文字" in service.read_note(nid)
 
     # 版本历史落地（persist_note 同一通道）
@@ -116,8 +124,11 @@ def test_edit_segment_reembeds(kb_env, monkeypatch):
 def test_create_research_note_type(kb_env, monkeypatch):
     _enable_writable(monkeypatch)
     from app.core import db
+    from app.notes import service
 
     result = _result(_call("kb_create_note", {"title": "研究笔记", "note_type": "research"}))
+    assert result["note_type"] == "research"
+    assert result["abs_path"] == service.note_path(result["note_id"]).resolve().as_posix()
     assert db.one("SELECT type FROM notes WHERE id=?", (result["note_id"],))["type"] == "research"
 
 

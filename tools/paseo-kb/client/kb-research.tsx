@@ -213,7 +213,7 @@ async function ensureProjectWorkspace(input: {
       return { workspaceId: entry.id, created: false };
     }
     if (!kbProjectId && normRoot && (dir === normRoot || normPath(entry.projectRootPath) === normRoot)) {
-      kbProjectId = entry.projectId;
+      kbProjectId = entry.projectId ?? undefined;
     }
   }
   if (!kbProjectId && normRoot && normPath(currentWsDir) === normRoot && currentProjectId) {

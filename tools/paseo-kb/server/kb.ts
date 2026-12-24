@@ -372,6 +372,7 @@ function noteFromApi(root: string, res: unknown, noteId: string): {
   note_id: string;
   title: string;
   relpath: string;
+  abspath: string;
   md: string;
 } {
   const r = res as { md?: string; frontmatter?: Record<string, unknown>; md_path?: string };
@@ -385,10 +386,12 @@ function noteFromApi(root: string, res: unknown, noteId: string): {
   const notesDir = env.dataDir ? join(env.dataDir, "notes") : join(root, "data", "notes");
   // 目录名=标题：实际路径以 API 的 md_path（相对 data/）为准，旧版回退 <id>/note.md
   const relInNotes = r.md_path ? String(r.md_path).replace(/^notes\//, "") : join(noteId, "note.md");
+  const abs = join(notesDir, relInNotes);
   return {
     note_id: noteId,
     title: String(r.frontmatter?.title || noteId),
-    relpath: relative(root, join(notesDir, relInNotes)),
+    relpath: relative(root, abs),
+    abspath: abs,
     md,
   };
 }
@@ -402,10 +405,12 @@ export async function note({ repo, noteId }: RpcInput<typeof kbNote>) {
         note_id: string;
         title: string;
         relpath: string;
+        abspath?: string;
         md: string;
       });
+  const abspath = base.abspath ?? (isAbsolute(base.relpath) ? base.relpath : resolve(root, base.relpath));
   const md = await renderCites(root, base.md);
-  return { ...base, md };
+  return { ...base, abspath, md };
 }
 
 // ---------------- 行内引用锚点 → 编号引文 ----------------

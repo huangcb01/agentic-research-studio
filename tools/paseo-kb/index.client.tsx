@@ -4,7 +4,45 @@ import { KbNotePanel } from "./client/kb-note-panel";
 import { KbPdfPanel } from "./client/kb-pdf-panel";
 import { KbResearchPanel } from "./client/kb-research";
 import { requestNote } from "./client/kb-note-store";
-import { kbAttach } from "./shared/kb";
+import { kbAttach, kbNotePanelParams, kbResearchNoteReady } from "./shared/kb";
+
+function openNoteInWorkspace(
+  client: PluginClientContext,
+  workspaceId: string,
+  noteId: string,
+  title: string | undefined,
+  opts: { placement: "focused" | "beside"; agentId?: string },
+): void {
+  if (typeof client.workspaceLayout === "function") {
+    try {
+      const layout = client.workspaceLayout(workspaceId);
+      const before = layout.get();
+      const loc = layout.open(
+        { panelId: "kb-note", params: { noteId, ...(title ? { title } : {}) } },
+        { placement: { type: opts.placement }, intent: "reveal" },
+      );
+      // 若此前已在当前主窗格打开过「知识库笔记」，自动分屏时把它挪到右侧分屏，避免遮住对话
+      if (opts.placement === "beside" && loc.paneId != null) {
+        const agentPaneId =
+          (opts.agentId
+            ? before.tabs.find((t) => t.params.agentId === opts.agentId)?.paneId
+            : null) ?? before.focusedPaneId;
+        if (agentPaneId && loc.paneId === agentPaneId) {
+          const pane = layout.get().panes.find((p) => p.id === loc.paneId);
+          if (pane && pane.tabIds.length > 1) {
+            layout.move(loc.tabId, { type: "beside" });
+          }
+        }
+      }
+      return;
+    } catch {
+      // 自动分屏时若该工作区不在当前客户端则静默忽略，不打扰其他工作区
+      if (opts.placement === "beside") return;
+    }
+  }
+  requestNote(noteId, title);
+  client.openPanel("kb-note", { workspaceId });
+}
 
 export default function contribute(client: PluginClientContext) {
   // PDF 文件面板：Paseo 没有内置 PDF 面板，来源原件 / 笔记附件的 PDF 链接到文件标签页后由它渲染
@@ -15,14 +53,14 @@ export default function contribute(client: PluginClientContext) {
     files: { extensions: ["pdf"] },
     Component: KbPdfPanel,
   });
-  // 笔记标签页（当前工作区标签栏的一个 tab）：侧边栏点击笔记 →
-  // requestNote 记录是哪篇（workspace 面板 openPanel 不能带参数）+ openPanel 打开/聚焦本标签。
-  // 同一标签重复点不同笔记 = 重定位；首次点击 = 新建该标签。
+  // 笔记标签页（当前工作区标签栏的一个 tab）：支持 params 传 noteId/title，
+  // 同一工作区复用单标签并在 params 更新时递增 revision，右侧分屏与手动点击均可精准重定位。
   const notePanel = client.addWorkspacePanel({
     id: "kb-note",
     title: "知识库笔记",
     icon: "FileText",
     locations: ["workspace"],
+    params: kbNotePanelParams,
     Component: KbNotePanel,
   });
   // 知识库统一面板：右侧边栏（Explorer）与「新建标签页」两个位置都可选，
@@ -36,12 +74,21 @@ export default function contribute(client: PluginClientContext) {
       <KbExplorerPanel
         {...props}
         onOpenNote={(noteId, title) => {
-          requestNote(noteId, title);
-          client.openPanel("kb-note", { workspaceId: props.workspaceId });
+          openNoteInWorkspace(client, props.workspaceId, noteId, title, { placement: "focused" });
         }}
       />
     ),
   });
+  // 订阅调研笔记完成事件：agent 在某工作区完成并保存 type=research 调研笔记后，仅在该工作区自动右侧分屏打开
+  const stopAutoOpen =
+    typeof client.subscribe === "function"
+      ? client.subscribe(kbResearchNoteReady, {}, (event) => {
+          openNoteInWorkspace(client, event.workspaceId, event.noteId, event.title, {
+            placement: "beside",
+            agentId: event.agentId,
+          });
+        })
+      : () => {};
   // SuperARIS / ARIS 科研课题独立工作台面板：可在右侧边栏或主工作区标签页打开，
   // 在知识库根目录显示全部课题总览，在 projects/<slug>/ 独立课题工作区自动锁定当前课题。
   const researchPanel = client.addWorkspacePanel({
@@ -77,7 +124,10 @@ export default function contribute(client: PluginClientContext) {
           `当前处于科研课题独立工作区（课题：${projectSlug}），请按技能中的「课题模式」执行：先读取本课题 RESEARCH_BRIEF.md、research-wiki/ 与个人 KB；如需扩展源可叠加 ${repoRoot ? `${repoRoot}/third_party/aris/skills/research-lit/SKILL.md` : "third_party/aris/skills/research-lit/SKILL.md"}；调研完成后双写沉淀——既保存为个人 KB 研究笔记，又同步更新本课题 RESEARCH_BRIEF.md 与 research-wiki/query_pack.md，方便下游 ARIS 角色接棒。`,
         );
       }
-      lines.push(`研究问题：${question}`);
+      lines.push(
+        "完成并保存研究笔记后，必须在最终回复中明确输出 note_id、笔记路径（rel_path / abs_path）以及可点击的文件链接。",
+        `研究问题：${question}`,
+      );
       await paseo.agents.ref(agent.id).send(lines.join("\n"));
       openPanel(projectSlug ? "kb-research" : "kb-panel", { location: "explorer" });
     },
@@ -106,6 +156,7 @@ export default function contribute(client: PluginClientContext) {
     },
   });
   return () => {
+    stopAutoOpen();
     pdfPanel();
     notePanel();
     panel();

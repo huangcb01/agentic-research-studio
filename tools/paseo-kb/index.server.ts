@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerHook } from "./server/hook";
+import { registerResearchNoteAutoOpen } from "./server/research-note-watch";
 import {
   api,
   ensureService,
@@ -85,7 +86,10 @@ export default function contribute(server: PluginServerContext) {
   server.handle(kbResearchStatus, researchStatus);
   server.handle(kbResearchDoctor, researchDoctor);
   server.handle(kbResearchBoardUrl, researchBoardUrl);
+  // ⑧ 调研回合结束后自动向客户端推送调研笔记右侧分屏打开事件
+  const unregisterResearchNoteWatch = registerResearchNoteAutoOpen(server);
   return () => {
+    unregisterResearchNoteWatch();
     cleanupBoardServers();
     unregisterHook();
   };

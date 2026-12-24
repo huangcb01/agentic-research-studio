@@ -5,11 +5,12 @@
  *  其余能力：改分类 / 加来源 / 全文+单节重写（diff 审批）/ 版本历史（含恢复）。
  *  repo 从本标签所在工作区解析（工作区必须是知识库仓库）。 */
 import { useQuery } from "@tanstack/react-query";
-import { useRpc, useWorkspace, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { useRpc, useTabState, useWorkspace, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { Markdown, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
-import { kbNote, kbStage } from "../shared/kb";
+import { z } from "zod";
+import { kbNote, kbStage, type KbNotePanelParams } from "../shared/kb";
 import { fileLinkMarkdown } from "./kb-file";
 import { KbMarkdown } from "./kb-markdown";
 import { useNoteRequest } from "./kb-note-store";
@@ -20,6 +21,20 @@ interface CatNode {
   name: string;
   children?: CatNode[];
 }
+
+/** 与 Paseo 原生 Markdown 预览（Settings > Appearance > Content width）一致的三档宽度。 */
+const CONTENT_WIDTH_MODES = [
+  { key: "default", label: "宽度：默认 820", maxWidth: 820 },
+  { key: "wide", label: "宽度：宽 1200", maxWidth: 1200 },
+  { key: "full", label: "宽度：全宽", maxWidth: undefined },
+] as const;
+
+type ContentWidthKey = (typeof CONTENT_WIDTH_MODES)[number]["key"];
+
+const noteTabSchema = z.object({
+  contentWidth: z.enum(["default", "wide", "full"]).default("default"),
+});
+const noteTabInitial: { contentWidth: ContentWidthKey } = { contentWidth: "default" };
 
 /** 与 app/notes/sections.py 的 CANONICAL_AUTO 一致 */
 const AUTO_LABELS: Array<[string, string]> = [
@@ -66,33 +81,73 @@ function parseRawMd(md: string): {
   return { autoKeys, autoBodies, frontmatter, userText };
 }
 
-export function KbNotePanel(props: PluginWorkspacePanelProps) {
-  const { theme, workspaceId } = props;
+export function KbNotePanel(props: PluginWorkspacePanelProps<KbNotePanelParams>) {
+  const { params, revision, tab, theme, workspaceId } = props;
+  const { setTitle } = tab;
+  const [tabState, setTabState] = useTabState(tab, noteTabSchema, noteTabInitial);
   const req = useNoteRequest();
-  const repo = useWorkspace(workspaceId, (w) => (w ? w.projectRootPath : null));
+  // 兼容独立课题工作区（projects/<slug>/）与主 KB 工作区：优先取 directory，再退回 projectRootPath
+  const repo = useWorkspace(workspaceId, (w) => (w ? w.directory || w.projectRootPath : null));
   const c = theme.colors;
-  const pad = props.layout.compact ? 10 : 12;
+  const pad = props.layout.compact ? 12 : 16;
 
-  if (!req) {
+  const noteId = params.noteId || req?.id || "";
+  const titleHint = params.title || req?.title || "";
+  const resetKey = params.noteId
+    ? `${params.noteId}:${revision}`
+    : `${req?.id ?? ""}:${req?.nonce ?? 0}`;
+
+  useEffect(() => {
+    if (!noteId) setTitle(null);
+  }, [noteId, setTitle]);
+
+  const cycleContentWidth = () => {
+    const idx = CONTENT_WIDTH_MODES.findIndex((m) => m.key === tabState.contentWidth);
+    const next = CONTENT_WIDTH_MODES[(idx + 1) % CONTENT_WIDTH_MODES.length].key;
+    setTabState({ ...tabState, contentWidth: next });
+  };
+
+  if (!noteId) {
     return (
       <View style={{ flex: 1, padding: pad, backgroundColor: c.surface0, alignItems: "center", justifyContent: "center" }}>
         <Text style={{ color: c.foregroundMuted, fontSize: 15, textAlign: "center" }}>
           在「知识库」面板里点击笔记，
-          {"\n"}会在这里以 Markdown 预览打开。
+          {"\n"}或完成一次 AI 论文调研后，会在这里以 Markdown 预览打开。
         </Text>
       </View>
     );
   }
-  // key=nonce：切换到另一篇笔记时整体重置（编辑草稿/展开状态不串）
-  return <KbNoteBody key={req.nonce} {...props} noteId={req.id} repo={repo} />;
+  // key 含 noteId + revision：切笔记或 agent 更新同一笔记后整体重置，避免旧草稿/外部修改误报
+  return (
+    <KbNoteBody
+      key={resetKey}
+      {...props}
+      noteId={noteId}
+      titleHint={titleHint}
+      repo={repo}
+      contentWidth={tabState.contentWidth}
+      onCycleWidth={cycleContentWidth}
+    />
+  );
 }
 
 function KbNoteBody({
+  tab,
   theme,
   layout,
   noteId,
+  titleHint,
   repo,
-}: PluginWorkspacePanelProps & { noteId: string; repo: string | null }) {
+  contentWidth,
+  onCycleWidth,
+}: PluginWorkspacePanelProps<KbNotePanelParams> & {
+  noteId: string;
+  titleHint: string;
+  repo: string | null;
+  contentWidth: ContentWidthKey;
+  onCycleWidth: () => void;
+}) {
+  const { setTitle } = tab;
   const noteRpc = useRpc(kbNote);
   const stageRpc = useRpc(kbStage);
   const toast = useToast();
@@ -174,11 +229,20 @@ function KbNoteBody({
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const n = d.data as { note_id: string; title: string; relpath: string; md: string } | undefined;
+  const n = d.data as
+    | { note_id: string; title: string; relpath: string; abspath?: string; md: string }
+    | undefined;
+  const inSubProject = Boolean(repo && repo.replace(/\\/g, "/").includes("/projects/"));
+  const editorTarget = n ? (inSubProject && n.abspath ? n.abspath : n.relpath) : "";
   // 链接地址必须百分号编码：带空格的裸路径（笔记目录名几乎都有空格）不构成 Markdown 链接
   const editorLink = n
-    ? `**${fileLinkMarkdown(`在 Paseo 编辑器打开 ${n.relpath}`, n.relpath)}**`
+    ? `**${fileLinkMarkdown(`在 Paseo 编辑器打开 ${n.relpath}`, editorTarget)}**`
     : "";
+
+  useEffect(() => {
+    const label = (n?.title || titleHint || "").trim();
+    setTitle(label ? label : null);
+  }, [n?.title, titleHint, setTitle]);
 
   // 外部编辑检测（内置编辑器直接改文件：内容立刻生效，但绕过版本/索引 → 需一键补记）
   useEffect(() => {
@@ -350,43 +414,69 @@ function KbNoteBody({
     (versionsQ.data as { versions?: Array<{ rev: number; ts?: string; actor?: string; note?: string }> } | undefined)
       ?.versions ?? [];
 
-  return (
-    <ScrollView style={{ flex: 1, padding: pad, backgroundColor: c.surface0 }}>
-      {/* 笔记标题（标签头是固定的「知识库笔记」，笔记名显示在内容里） */}
-      <Text style={{ color: c.foreground, fontSize: 18, fontWeight: "700", marginBottom: 8 }} numberOfLines={2}>
-        {n.title}
-      </Text>
+  const widthSpec = CONTENT_WIDTH_MODES.find((m) => m.key === contentWidth) ?? CONTENT_WIDTH_MODES[0];
 
-      {/* 操作行 */}
-      <View style={{ flexDirection: "row", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => {
-            setVersionsOpen((s) => !s);
-            setViewRev(null);
+  return (
+    <View style={{ flex: 1, backgroundColor: c.surface0 }}>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{
+          width: "100%",
+          paddingVertical: 16,
+          paddingHorizontal: layout.compact ? 12 : 16,
+        }}
+      >
+        {/* 对齐 Paseo 原生 Markdown 预览（readingFrame：居中 + maxWidth + 左右 8px 内边距） */}
+        <View
+          style={{
+            width: "100%",
+            ...(widthSpec.maxWidth !== undefined ? { maxWidth: widthSpec.maxWidth } : {}),
+            alignSelf: "center",
+            paddingHorizontal: 8,
           }}
-          style={chipBtn(c, versionsOpen)}
         >
-          <Text style={chipText(c, versionsOpen)}>版本历史</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" onPress={() => setAddSrcOpen((s) => !s)} style={chipBtn(c, addSrcOpen)}>
-          <Text style={chipText(c, addSrcOpen)}>加来源</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          disabled={!!busy.regenAll}
-          onPress={() => void doRegen()}
-          style={{ ...chipBtn(c, false, !!busy.regenAll) }}
-        >
-          <Text style={chipText(c)}>{busy.regenAll ? "重写中…" : "全文重写"}</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" onPress={() => void d.refetch()} style={chipBtn(c)}>
-          <Text style={chipText(c)}>刷新</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" onPress={doDeleteNote} style={{ ...chipBtn(c), borderWidth: 1, borderColor: c.statusDanger }}>
-          <Text style={{ ...chipText(c), color: c.statusDanger }}>删除</Text>
-        </Pressable>
-      </View>
+          {/* 笔记标题 */}
+          <Text style={{ color: c.foreground, fontSize: 18, fontWeight: "700", marginBottom: 8 }} numberOfLines={2}>
+            {n.title}
+          </Text>
+
+          {/* 操作行 */}
+          <View style={{ flexDirection: "row", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setVersionsOpen((s) => !s);
+                setViewRev(null);
+              }}
+              style={chipBtn(c, versionsOpen)}
+            >
+              <Text style={chipText(c, versionsOpen)}>版本历史</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" onPress={() => setAddSrcOpen((s) => !s)} style={chipBtn(c, addSrcOpen)}>
+              <Text style={chipText(c, addSrcOpen)}>加来源</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={!!busy.regenAll}
+              onPress={() => void doRegen()}
+              style={{ ...chipBtn(c, false, !!busy.regenAll) }}
+            >
+              <Text style={chipText(c)}>{busy.regenAll ? "重写中…" : "全文重写"}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={onCycleWidth}
+              style={chipBtn(c, widthSpec.key !== "default")}
+            >
+              <Text style={chipText(c, widthSpec.key !== "default")}>{widthSpec.label}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" onPress={() => void d.refetch()} style={chipBtn(c)}>
+              <Text style={chipText(c)}>刷新</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" onPress={doDeleteNote} style={{ ...chipBtn(c), borderWidth: 1, borderColor: c.statusDanger }}>
+              <Text style={{ ...chipText(c), color: c.statusDanger }}>删除</Text>
+            </Pressable>
+          </View>
 
       {/* 编辑：直接用内置编辑器（文件标签的 Markdown 面板：Preview/Source），不自制编辑器 */}
       <View style={card(c)}>
@@ -653,6 +743,8 @@ function KbNoteBody({
 
       {/* 笔记正文：Markdown 预览 + 原生表格（服务端已剥 frontmatter 与 auto 标记、引用锚点已转编号） */}
       <KbMarkdown text={n.md} c={c} />
-    </ScrollView>
+        </View>
+      </ScrollView>
+    </View>
   );
 }

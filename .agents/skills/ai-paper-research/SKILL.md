@@ -122,6 +122,12 @@ kb_create_note(
 
 库内证据使用真实锚点格式 `[[@src:SOURCE_ID#SEQ]]`。没有对应来源片段时，不要伪造锚点。
 
+`kb_create_note` 与 `kb_write_note` 都会返回 `note_id`、`rel_path`（仓库内相对路径）和 `abs_path`（绝对路径）。保存完研究笔记后，在最终给用户的回复中**必须明确输出**：
+
+- 笔记 `note_id`；
+- 笔记文件路径（`rel_path` 和 `abs_path`）以及可直接点击的 Markdown 文件链接（例如 `[研究：<主题>](file://<abs_path>)`；若路径含空格或括号，对链接目标做 URL 编码或同时附上反引号裸路径，确保 Paseo 与终端都能直接打开）；
+- 课题模式下同时输出同步更新的 `RESEARCH_BRIEF.md` 与 `research-wiki/query_pack.md` 路径及链接。
+
 ## 当前知识库工具
 
 优先使用这些 MCP 工具：
@@ -157,7 +163,7 @@ kb_create_note(
    - 若当前目录位于 `projects/<slug>/` 或包含 `KB_INTEGRATION.md` / `.aris/`，判定为**课题模式**；
    - 否则判定为**知识库模式**。
 2. **知识库模式（KB 根目录）**
-   - 按上述流程完成调研，论文入库 KB，保存独立研究笔记（`note_type="research"`）并返回 `note_id`；
+   - 按上述流程完成调研，论文入库 KB，保存独立研究笔记（`note_type="research"`），并在最终回复中输出 `note_id`、笔记路径（`rel_path` / `abs_path`）与可点击链接；
    - 调研完成后，若该方向具备进一步做实验或发论文的潜力，可提醒用户：可在「科研课题」面板新建课题时直接关联该 `note_id`，或运行 `uv run kb-research init <slug> --from-note <note_id>` 一键立项。
 3. **课题模式（`projects/<slug>/` 独立工作区）**
    - **调研前先读课题上下文**：先检查当前课题的 `RESEARCH_BRIEF.md`、`HANDOFF.md` 与 `research-wiki/`，再结合个人 KB（`kb_search` / `kb_read_note` / `kb_read_segment`）避免重复检索；
@@ -175,7 +181,7 @@ kb_create_note(
 - 关键论文是否实际读过全文或明确标注全文不可得；
 - 主要论断是否有可追溯证据；
 - 预印本和同行评审论文是否区分；
-- 研究笔记是否已经保存并返回 `note_id`；
+- 研究笔记是否已经保存，并在最终回复中明确输出了 `note_id`、笔记文件路径（`rel_path` / `abs_path`）及可点击文件链接（课题模式同时输出 `RESEARCH_BRIEF.md` 与 `research-wiki/query_pack.md` 路径）；
 - 不确定结论和覆盖限制是否向用户说明。
 
 如果证据不足，输出当前能确认的结论、缺失证据和下一步检索建议，不要用流畅文字掩盖检索缺口。

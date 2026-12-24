@@ -117,6 +117,25 @@ def _tool_paper_ask(args: dict):
 
 # ---------------- 写工具 ----------------
 
+def _note_path_info(note_id: str) -> dict[str, str]:
+    from pathlib import Path
+
+    from app.notes import service
+
+    data_rel = service.note_rel(note_id)
+    abs_path = service.note_path(note_id).resolve()
+    repo_root = Path(__file__).resolve().parents[1]
+    try:
+        rel_path = abs_path.relative_to(repo_root).as_posix()
+    except ValueError:
+        rel_path = abs_path.as_posix()
+    return {
+        "path": data_rel,
+        "rel_path": rel_path,
+        "abs_path": abs_path.as_posix(),
+    }
+
+
 def _tool_create_note(args: dict):
     from app.core import db, util
     from app.notes import sections, service
@@ -141,8 +160,13 @@ def _tool_create_note(args: dict):
         md = sections.build_note_md(title, sids, util.utcnow(), auto={k: "" for k, _ in sections.CANONICAL_AUTO})
         md = sections.set_frontmatter(md, type=note_type)
     service.persist_note(note_id, md, "agent")
-    db.record_event("agent:mcp", "note-created", note_id, {"title": title, "source_ids": sids, "has_content": bool(content)})
-    return _text({"note_id": note_id, "title": title, "path": service.note_rel(note_id)})
+    db.record_event(
+        "agent:mcp",
+        "note-created",
+        note_id,
+        {"title": title, "source_ids": sids, "has_content": bool(content), "note_type": note_type},
+    )
+    return _text({"note_id": note_id, "title": title, "note_type": note_type, **_note_path_info(note_id)})
 
 
 def _tool_write_note(args: dict):
@@ -150,17 +174,19 @@ def _tool_write_note(args: dict):
     from app.notes import sections, service
 
     note_id = args.get("note_id", "")
-    md = args.get("markdown") or ""
-    if not db.one("SELECT id FROM notes WHERE id=?", (note_id,)):
+    row = db.one("SELECT id, type FROM notes WHERE id=?", (note_id,))
+    if not row:
         return _text({"error": "note not found"})
+    md = args.get("markdown") or ""
     if not md.strip():
         return _text({"error": "markdown required"})
     meta, _ = sections.parse_frontmatter(md)
     if not meta.get("title"):
         return _text({"error": "markdown 必须包含 frontmatter（title 等），可先用 kb_read_note 取当前全文后修改"})
     service.persist_note(note_id, md, "agent")
-    db.record_event("agent:mcp", "note-written", note_id, {"title": meta.get("title", "")})
-    return _text({"note_id": note_id, "title": meta.get("title", "")})
+    note_type = str(meta.get("type") or row.get("type") or "note")
+    db.record_event("agent:mcp", "note-written", note_id, {"title": meta.get("title", ""), "note_type": note_type})
+    return _text({"note_id": note_id, "title": meta.get("title", ""), "note_type": note_type, **_note_path_info(note_id)})
 
 
 def _tool_update_section(args: dict):
@@ -179,7 +205,7 @@ def _tool_update_section(args: dict):
         return _text({"error": "note file missing"})
     service.persist_note(note_id, sections.replace_auto(md, key, content.strip()), "agent")
     db.record_event("agent:mcp", "note-section-updated", note_id, {"key": key})
-    return _text({"note_id": note_id, "key": key})
+    return _text({"note_id": note_id, "key": key, **_note_path_info(note_id)})
 
 
 def _tool_set_category(args: dict):
@@ -440,13 +466,15 @@ _READ_TOOLS = [
 _WRITE_TOOLS = [
     {"name": "kb_create_note",
      "description": "新建知识笔记。content 为空则建标准骨架（7 个 auto 区）；"
-                    "给了 content 则作为手写正文。note_type 可选 note/report/research。",
+                    "给了 content 则作为手写正文。note_type 可选 note/report/research。返回 note_id、path、rel_path、abs_path。",
      "inputSchema": {"type": "object", "properties": {
          "title": {"type": "string"},
          "source_ids": {"type": "array", "items": {"type": "string"}, "description": "关联来源 id（可选）"},
          "content": {"type": "string", "description": "手写正文（可选）"},
          "note_type": {"type": "string", "enum": ["note", "report", "research"], "description": "笔记类型（默认 note）"}}, "required": ["title"]}},
-    {"name": "kb_write_note", "description": "整篇重写笔记 Markdown（必须含 frontmatter，先 kb_read_note 取当前全文再改）。版本历史自动保留。",
+    {"name": "kb_write_note",
+     "description": "整篇重写笔记 Markdown（必须含 frontmatter，先 kb_read_note 取当前全文再改）。"
+                    "版本历史自动保留，返回 note_id、path、rel_path、abs_path。",
      "inputSchema": {"type": "object", "properties": {
          "note_id": {"type": "string"}, "markdown": {"type": "string"}}, "required": ["note_id", "markdown"]}},
     {"name": "kb_update_section",

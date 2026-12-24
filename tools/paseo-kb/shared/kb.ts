@@ -1,5 +1,26 @@
-import { defineAttachmentSource, defineRpc } from "@getpaseo/plugin";
+import { defineAttachmentSource, defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+
+/** 「知识库笔记」标签页的调用参数（与 addWorkspacePanel({ params }) 及 workspaceLayout.open 共享）。 */
+export const kbNotePanelParams = z.object({
+  noteId: z.string().optional(),
+  title: z.string().optional(),
+});
+export type KbNotePanelParams = z.infer<typeof kbNotePanelParams>;
+
+/** Agent 回合结束且创建/写入了调研笔记（type=research）时，服务端向客户端推送右侧分屏打开事件。 */
+export const kbResearchNoteReady = defineSubscription({
+  name: "kb.research_note_ready",
+  input: z.object({}),
+  event: z.object({
+    workspaceId: z.string(),
+    agentId: z.string(),
+    turnId: z.string().nullable(),
+    noteId: z.string(),
+    title: z.string(),
+    relPath: z.string().optional(),
+  }),
+});
 
 // kbstat 状态快照（面板数据源）。digest/事件/任务结构较松散，用 unknown 防御。
 export const kbSnapshot = defineRpc({
@@ -131,6 +152,7 @@ export const kbNote = defineRpc({
     note_id: z.string(),
     title: z.string(),
     relpath: z.string(),
+    abspath: z.string().optional(),
     md: z.string(),
   }),
 });
