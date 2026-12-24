@@ -1,6 +1,6 @@
-# Agentic KB — Paseo 插件
+# Agentic Research Studio (ARS) — Paseo 插件
 
-把 agentic-knowledge-base（本仓库 `app/mcp.py` 提供的 stdio MCP server）接入 Paseo：
+把 Agentic Research Studio（ARS，仓库 `app/mcp.py` 提供的 stdio MCP server 及 SuperARIS / ARIS 科研课题桥接）接入 Paseo：
 
 ## 能力
 
@@ -62,8 +62,8 @@
 ```bash
 npm install
 npm run typecheck   # tsc --noEmit
-paseo plugin add /path/to/tools/paseo-kb   # 目录源安装（本插件即目录源）
-paseo plugin ls / paseo plugin logs paseo-kb
+paseo plugin add /path/to/tools/paseo-ars   # 目录源安装（本插件即目录源）
+paseo plugin ls / paseo plugin logs paseo-ars
 ```
 
 ## 依赖

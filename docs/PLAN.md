@@ -1,4 +1,6 @@
-# Agentic Knowledge Base — 功能规划与实现方案
+# Agentic Research Studio (ARS) — 功能规划与实现方案
+
+> 本项目由早期 `Agentic Knowledge Base` 演进而来，已扩展为「个人知识库 + 每日论文雷达 + 统一文献调研 + SuperARIS / ARIS 多 Agent 科研课题协作」一体化工作台（简称 **ARS**）。
 
 **版本**：v1.3（2026-10-24）
 **状态**：M0–M5（MVP）+ P1 + P2 全部落地 + 独立审查修复批次 + P3 Agent 接口重构（MCP 读写/worker/kbstat 已落地，Paseo 插件与计划任务接入中）；里程碑与实现状态见第 6 节，变更见第 10 节。
@@ -72,7 +74,7 @@
 2. ✅ **detached worker**（`app/workers/`）：radar / ingest / lint / version-check / weekly / compile 六个任务模块，`start_new_session` 子进程不随 MCP/agent 会话消亡、不阻塞 stdio；状态复用 `jobs` 表（MCP `kb_job_status`、Web `/api/jobs`、面板三处同源），worker 结束追加 `RESULT: <json>` 供结构化提取
 3. ✅ **只读状态 CLI**（`app/kbstat.py`）：快照（服务探活/统计/雷达/事件/任务）+ `search`（笔记/来源文本快照，附件源用），不依赖 uvicorn
 4. ✅ **调度器接管开关**：`KB_SCHEDULER_ENABLED=false` 时 APScheduler 整体不启动（定时任务由 Paseo 计划任务接管，避免双跑）
-5. 🚧 **Paseo 插件**（`tools/paseo-kb/`）：创建钩子向 KB workspace 的 agent 注入 MCP + token + 权限收紧；工作区仪表盘面板（kbstat）；笔记/来源附件源
+5. 🚧 **Paseo 插件**（`tools/paseo-ars/`）：创建钩子向 ARS workspace 的 agent 注入 MCP + token + 权限收紧；工作区「知识库」与「科研课题」双面板；笔记/来源附件源
 6. 🚧 **Paseo 计划任务 ×4**：每日雷达 / 周报 / 体检 / 版本跟踪（cron 与原 APScheduler 一致）
 
 ## 3. 架构
@@ -178,7 +180,7 @@ qa_agent(question, scope, depth):
 ## 5. 目录结构
 
 ```
-agentic-knowledge-base/
+agentic-research-studio/
 ├─ pyproject.toml / .python-version / uv.lock / .env.example
 ├─ README.md / docs/PLAN.md
 ├─ app/

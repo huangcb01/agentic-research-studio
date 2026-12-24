@@ -7,7 +7,7 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "agentic-knowledge-base"
+name = "agentic-research-studio"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

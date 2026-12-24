@@ -195,7 +195,7 @@ def test_project_skill_and_paseo_slash_command_present():
     assert "kb-research" in skill_text
     assert "third_party/aris" in skill_text
 
-    client_tsx = (root / "tools" / "paseo-kb" / "index.client.tsx").read_text(encoding="utf-8")
+    client_tsx = (root / "tools" / "paseo-ars" / "index.client.tsx").read_text(encoding="utf-8")
     assert 'name: "superaris"' in client_tsx
     assert ".agents/skills/superaris-research/SKILL.md" in client_tsx
     assert 'id: "kb-research"' in client_tsx
@@ -448,6 +448,25 @@ def test_list_kb_notes_and_init_project_from_note_idempotently(tmp_path, capsys,
     assert rc == 0
     cli_notes = json.loads(capsys.readouterr().out)
     assert cli_notes[0]["id"] == "note_res_1"
+
+
+def test_extract_project_title_supports_ars_and_legacy_kb(tmp_path):
+    from app import research_bridge as rb
+
+    new_proj = tmp_path / "new-study"
+    new_proj.mkdir()
+    (new_proj / "KB_INTEGRATION.md").write_text(
+        "# Agentic Research Studio (ARS) 知识库接入指南（端侧语音模型）\n", encoding="utf-8"
+    )
+    assert rb._extract_project_title(new_proj) == "端侧语音模型"
+
+    legacy_proj = tmp_path / "legacy-study"
+    legacy_proj.mkdir()
+    (legacy_proj / "KB_INTEGRATION.md").write_text(
+        "# Agentic Knowledge Base 接入指南（旧课题名称）\n", encoding="utf-8"
+    )
+    assert rb._extract_project_title(legacy_proj) == "旧课题名称"
+
 
 
 

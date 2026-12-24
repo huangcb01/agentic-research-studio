@@ -1,0 +1,7 @@
+{
+  "id": "paseo-ars",
+  "name": "Agentic Research Studio (ARS)",
+  "requirements": {
+    "paseo": ">=0.19.0"
+  }
+}

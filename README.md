@@ -1,20 +1,19 @@
-# Agentic Knowledge Base
+# Agentic Research Studio (ARS)
 
-个人研究智能体知识库（local-first，单用户，Windows / Linux 双平台；Paseo「知识库」面板是唯一用户界面，FastAPI 仅作为本机后台服务）。
+本地优先的个人多 Agent 科研工作台（local-first，单用户，Windows / Linux 双平台；以 Paseo 插件 `paseo-ars` 为唯一用户界面，FastAPI 作为本机后台服务），将**个人研究知识库、每日论文雷达、统一文献调研**与 **SuperARIS / ARIS 多 Agent 科研课题协作**打通为完整闭环。
 
 核心能力：
 
 1. **材料 → 可编辑知识笔记**：论文 / PPT / 教材 / 录音等自动提炼为带出处锚点的结构化笔记，用户可编辑（AI 永不覆盖用户内容，重生成只替换自动区并出 diff）；
 2. **每日论文雷达**：arXiv / OpenReview / bioRxiv 多源可配，兴趣只由分类树「论文」子树中的论文来源生成（不读取附件或其他笔记）+ 反馈推断，每日自动搜集 → 打分 → 应用内 Digest；arXiv 出新版自动提醒；
-3. **问答**：雷达页对单篇论文多轮追问（入库后自动以全文片段为依据）；库级问题由 Paseo 管理 agent 直接检索全库作答（可逐段核验）；
+3. **问答与论文深读**：雷达页对单篇论文多轮追问（入库后自动以全文片段为依据），或一键「问 agent ↗」发起详细介绍与深读会话；库级问题由 Paseo 管理 agent 直接检索全库作答（可逐段核验）；
 4. **自动分级分类 + 人工调整**：自动生成分类树，拖拽调整，反馈持续改进；分类可一键**编译为 Wiki 页**（只读派生物）；
 5. **规范化 BibTeX**：来源自动获取 / 可编辑 / 按范围批量导出 `.bib`；
-6. **Paseo agent 深度研究**：在 agent composer 输入 `/research <问题>` 注入深度研究 skill，由当前 agent 使用知识库 MCP 和可用网络工具完成检索、核验与研究笔记；
-   - AI 论文研究 skill 位于 `.agents/skills/ai-paper-research/`，包含 arXiv / Semantic Scholar / OpenAlex / Crossref 检索适配和证据核验流程；
-7. **知识库体检**：死链 / 孤儿 / 空节 / 索引缺失 + 矛盾 / 重复检测，问题指纹去重、修复自动销账；
-8. **双机同步**：`notes/` git 化 + 外部 Syncthing（可一键拉起托管实例），冲突 agent 三方合并 + 回滚；
-9. **片段逐段纠错**：来源详情页对解析/转写片段逐段编辑（改文本 + 重嵌入）；
-10. **来源原件查看**：PDF / 附件经系统浏览器打开（内嵌 webview 无 PDF 渲染器），来源详情可逐段跳转页码。
+6. **统一深度文献调研（`/research`）**：在 agent composer 输入 `/research <问题>` 注入 `.agents/skills/ai-paper-research/` 调研内核（支持 arXiv / Semantic Scholar / OpenAlex / Crossref 可复现检索、去重与引用核验），完成调研后自动写回 KB 并在 Paseo 右侧分屏打开调研笔记；在课题工作区内自动双写课题 `RESEARCH_BRIEF.md` 与 `research-wiki/`；
+7. **多 Agent 科研课题工作台（SuperARIS + ARIS）**：Paseo 独立「科研课题」面板支持从研究笔记一键立项、创建独立课题工作区（`projects/<slug>/`）、拉起 `main` / `engineer` / `writer` 三角色团队，查看阶段流水线、待决策回报、交接文档与 Token 用量；
+8. **知识库体检**：死链 / 孤儿 / 空节 / 索引缺失 + 矛盾 / 重复检测，问题指纹去重、修复自动销账；
+9. **双机同步**：`notes/` git 化 + 外部 Syncthing（可一键拉起托管实例），冲突 agent 三方合并 + 回滚；
+10. **片段逐段纠错与原件查看**：来源详情页对解析/转写片段逐段编辑（改文本 + 重嵌入），PDF / 图片在 Paseo 文件标签页直接预览，支持逐段跳转页码。
 
 ## 文档
 
@@ -25,7 +24,7 @@
 ```bash
 uv sync                 # 安装基础依赖
 uv run uvicorn app.main:app --reload
-# 然后在 Paseo 安装 tools/paseo-kb，并打开本仓库工作区的「知识库」面板
+# 然后在 Paseo 安装 tools/paseo-ars，并打开本仓库工作区的「知识库」与「科研课题」面板
 # 面板会自动探活并按需启动本地后台；上面的命令也可用于开发调试
 # 健康检查（可选）
 curl http://127.0.0.1:8000/healthz
@@ -74,7 +73,7 @@ docker compose up -d    # 数据落在 kb-data 卷
     "agentic-kb": {
       "command": "uv",
       "args": ["run", "python", "-m", "app.mcp"],
-      "cwd": "/path/to/agentic-knowledge-base",
+      "cwd": "/path/to/agentic-research-studio",
       "env": {
         "KB_DATA_DIR": "/path/to/data"
       }
@@ -119,22 +118,22 @@ data/
 本仓库通过 `git subtree --squash` 集成了 `third_party/aris` 与 `third_party/superaris`（后者已作为 editable 依赖纳入 `.venv`），科研课题集中存放在 `projects/<课题名>/`（默认被主仓库 `.gitignore` 忽略，互不污染）。
 
 - **免敲命令（推荐）**：项目内置 skill `.agents/skills/superaris-research/SKILL.md`，在 Paseo 对话框直接用自然语言或输入 `/superaris <指令>`（如 `/superaris 新建课题 llm-kv-cache`、`/superaris 查看课题进展`）即可由 agent 代跑。
-- **手动 CLI**：也可直接运行配套命令 `kb-research`：
+- **手动 CLI**：也可直接运行配套命令 `ars`（或 `kb-research`，二者等价）：
 
 ```bash
 # 1. 创建课题目录，自动写入 Claude (.mcp.json) / Codex (.codex/config.toml) 的 kb MCP 与协作指引
-uv run kb-research init my-topic
+uv run ars init my-topic
 
 # 2. 校验 ARIS 子树、KB MCP 实时握手与课题配置
-uv run kb-research doctor my-topic
+uv run ars doctor my-topic
 
 # 3. 预览或启动 SuperARIS（自动注入 SUPERARIS_ARIS_REPO=third_party/aris）
-uv run kb-research start my-topic --plan
-uv run kb-research start my-topic
+uv run ars start my-topic --plan
+uv run ars start my-topic
 
 # 其他 SuperARIS 命令透传（如 brief / board / usage / 交互向导）
-uv run kb-research superaris brief projects/my-topic
-uv run kb-research list
+uv run ars superaris brief projects/my-topic
+uv run ars list
 ```
 
 ### 同步上游子树更新

@@ -46,7 +46,7 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Agentic Knowledge Base", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="Agentic Research Studio (ARS)", version=__version__, lifespan=lifespan)
 
     @app.get("/healthz")
     async def healthz() -> dict:

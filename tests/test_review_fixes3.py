@@ -257,7 +257,7 @@ def test_llm_duplicate_independent_kind(monkeypatch):
 
 def test_frontend_lint_kind_label():
     # 前端已插件化（Web 移除）：lint kind 的中文标签在 Paseo 面板 kb-lint.tsx 维护
-    js = (ROOT / "tools" / "paseo-kb" / "client" / "kb-lint.tsx").read_text(encoding="utf-8")
+    js = (ROOT / "tools" / "paseo-ars" / "client" / "kb-lint.tsx").read_text(encoding="utf-8")
     assert "dup-suspect" in js, "前端 lint 视图需为 dup-suspect 提供中文标签"
 
 
@@ -429,7 +429,7 @@ def test_arxiv_source_uses_https():
 # ---------------- P3-20 ~ P3-23 前端 ----------------
 
 
-# 注：旧 Web 前端（web/ 目录）已移除，界面全部迁入 Paseo 知识库面板（tools/paseo-kb/）。
+# 注：旧 Web 前端（web/ 目录）已移除，界面全部迁入 Paseo 知识库面板（tools/paseo-ars/）。
 # 下列 4 个 Web JS 字符串嗅探测试随之删除，其回归意图在新面板中的对应：
 # - statusbar 含 queued：面板任务列表直接渲染 jobs 状态串（含 queued）
 # - resolve toast 用 length：设置面板 toast 为固定文案，不再拼 resolved 数组

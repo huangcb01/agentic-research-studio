@@ -1,7 +1,7 @@
 [project]
-name = "agentic-knowledge-base"
+name = "agentic-research-studio"
 version = "0.1.0"
-description = "Personal agentic knowledge base: materials -> editable notes -> auto-classification -> cited Q&A -> daily paper radar"
+description = "Agentic Research Studio (ARS): local-first personal research workbench combining an agentic knowledge base, daily paper radar, unified literature survey, and multi-agent SuperARIS/ARIS research projects"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -20,6 +20,7 @@ dependencies = [
 ]
 
 [project.scripts]
+ars = "app.research_bridge:main"
 kb-research = "app.research_bridge:main"
 
 [tool.uv.sources]

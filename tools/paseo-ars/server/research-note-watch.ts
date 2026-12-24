@@ -307,7 +307,7 @@ export function registerResearchNoteAutoOpen(server: PluginServerContext): () =>
     const listener = (event: ResearchNoteReadyEvent) => {
       if (closed || signal.aborted) return;
       void push(event).catch((err) => {
-        console.error("[paseo-kb] research_note_ready push failed:", err);
+        console.error("[paseo-ars] research_note_ready push failed:", err);
       });
     };
     subscribers.add(listener);
@@ -356,7 +356,7 @@ export function registerResearchNoteAutoOpen(server: PluginServerContext): () =>
           ...(resolved.relPath ? { relPath: resolved.relPath } : {}),
         };
         console.log(
-          `[paseo-kb] auto-open research note ${event.noteId} (${event.title}) in workspace ${event.workspaceId} (subscribers=${subscribers.size})`,
+          `[paseo-ars] auto-open research note ${event.noteId} (${event.title}) in workspace ${event.workspaceId} (subscribers=${subscribers.size})`,
         );
         for (const listener of [...subscribers]) {
           listener(event);
@@ -364,7 +364,7 @@ export function registerResearchNoteAutoOpen(server: PluginServerContext): () =>
         return;
       }
     } catch (err) {
-      console.error("[paseo-kb] agent.turn.after auto-open check failed:", err);
+      console.error("[paseo-ars] agent.turn.after auto-open check failed:", err);
     }
   });
 

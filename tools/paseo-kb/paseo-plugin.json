@@ -1,7 +1,0 @@
-{
-  "id": "paseo-kb",
-  "name": "Agentic KB",
-  "requirements": {
-    "paseo": ">=0.19.0"
-  }
-}

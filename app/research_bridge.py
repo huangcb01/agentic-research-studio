@@ -206,9 +206,9 @@ def _render_kb_integration_doc(project: Path, cfg: KbEnvConfig, title: str) -> s
     research_skill = cfg.repo_root / ".agents" / "skills" / "ai-paper-research" / "SKILL.md"
     research_scripts = cfg.repo_root / ".agents" / "skills" / "ai-paper-research" / "scripts"
     aris_lit_skill = aris_repo(cfg.repo_root) / "skills" / "research-lit" / "SKILL.md"
-    return f"""# Agentic Knowledge Base 接入指南（{title}）
+    return f"""# Agentic Research Studio (ARS) 知识库接入指南（{title}）
 
-本课题位于 Agentic Knowledge Base 仓库的集中课题目录，已与个人知识库 MCP Server（`kb`）及统一调研内核打通。
+本课题位于 Agentic Research Studio (ARS) 仓库的集中课题目录，已与个人知识库 MCP Server（`kb`）及统一调研内核打通。
 
 - **知识库仓库**：`{cfg.repo_root}`
 - **知识库数据目录**：`{cfg.data_dir}`
@@ -250,7 +250,7 @@ def _render_instruction_block(repo_root_path: Path) -> str:
             _KB_BLOCK_BEGIN,
             "## Personal Knowledge Base (`kb` MCP) & Unified Literature Research",
             "",
-            "This project is connected to the local **Agentic Knowledge Base** via the `kb` MCP server.",
+            "This project is connected to the local **Agentic Research Studio (ARS)** knowledge base via the `kb` MCP server.",
             "Before running external literature searches or drafting citations, read [KB_INTEGRATION.md](KB_INTEGRATION.md) and follow:",
             "1. **Search KB & reuse unified research kernel**: check `RESEARCH_BRIEF.md`, `research-wiki/`, "
             "and KB (`kb_search`, `kb_list_sources`, `kb_read_note`, `kb_read_segment`) first; "
@@ -600,7 +600,9 @@ def init_project(
     }
 
 
-_KB_DOC_TITLE_RE = re.compile(r"^#\s+Agentic Knowledge Base 接入指南（(.+?)）\s*$")
+_KB_DOC_TITLE_RE = re.compile(
+    r"^#\s+(?:Agentic Research Studio \(ARS\) 知识库|Agentic Knowledge Base\s+)接入指南（(.+?)）\s*$"
+)
 
 
 def _extract_project_title(project: Path) -> str:
@@ -1083,7 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="kb-research",
-        description="Agentic Knowledge Base × SuperARIS / ARIS 课题管理与 MCP 桥接 CLI",
+        description="Agentic Research Studio (ARS) × SuperARIS / ARIS 课题管理与 KB MCP 桥接 CLI",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
